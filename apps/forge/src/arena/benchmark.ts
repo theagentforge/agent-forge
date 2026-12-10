@@ -44,6 +44,8 @@ import { isKnockout, modelName, tierOf, type Tier } from "./views";
 
 export const TRAP_SET_NAME = "The Forge Trap Set";
 export const BENCHMARK_PATH = "/benchmark";
+/** The public traps as a Hugging Face dataset (ADR 0168): one row per public trap, under the same evaluation-only licence. */
+export const TRAP_SET_HF_URL = "https://huggingface.co/datasets/theagentforge/forge-trap-set";
 export const BENCHMARK_JSON_PATH = "/benchmark/v1.json";
 export const BENCHMARK_SCHEMA_PATH = "/benchmark/v1/schema.json";
 export const BENCHMARK_CFF_PATH = "/benchmark/v1/CITATION.cff";

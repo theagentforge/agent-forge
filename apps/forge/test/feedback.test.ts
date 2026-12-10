@@ -12,8 +12,8 @@ describe("reporter feedback (ADR 0011 g)", () => {
     expect((await postReport(token, report({ tool: { kind: "mcp_server", id: "npm:feedback-me", version: "2.0.0", fingerprint: fp("f") } }))).status).toBe(201);
 
     // Two public checks (one cached; both count) and one by fingerprint; an unknown tool isn't stored.
-    await fetchWorker("/api/v1/check?id=npm:feedback-me");
-    await fetchWorker("/api/v1/check?id=npm:feedback-me");
+    await fetchWorker("/api/v1/check?id=npm:feedback-me", { headers: { "User-Agent": "theagentforge-cli/0.9.0" } });
+    await fetchWorker("/api/v1/check?id=npm:feedback-me", { headers: { "User-Agent": "theagentforge-cli/0.9.0" } });
     await recordToolCheck(env, { fingerprint: fp("f") });
     await recordToolCheck(env, { id: "npm:nobody-reported-this" });
 

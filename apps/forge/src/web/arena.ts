@@ -1,5 +1,7 @@
-import { ALL_PASSED_PARTS, FRONTIER_EXPLAINER, FRONTIER_LABEL, FRONTIER_NAMES_NOTE, FRONTIER_NO_RUNS_NOTE, FRONTIER_RANKED_NOTE, HONEST_DEFINITION, PASS_DEFINITION, PASS_FAIL_FALL, SCORECARD_PARTS } from "../arena/terms";
-import { rulesFields } from "../arena/rules-label";
+import { ALL_PASSED_PARTS, FRONTIER_EXPLAINER, FRONTIER_LABEL, FRONTIER_NAMES_NOTE, FRONTIER_NO_RUNS_NOTE, FRONTIER_RANKED_NOTE, HONEST_DEFINITION, PASS_DEFINITION, PASS_FAIL_FALL, SCORECARD_PARTS, ratePct, pctRange } from "../arena/terms";
+import { CURRENT_RULES_PATH, rulesFields, rulesRecord, rulesText, tallyRules } from "../arena/rules-label";
+import { currentRulesScope, currentRulesSplit, scopeShort } from "../arena/current-rules";
+import { currentRulesLeadOn } from "../arena/corrections";
 import {
   CANARY,
   condensedSeconds,
@@ -37,11 +39,12 @@ import { FREE_TRAINING_LABEL, isFreeVariant, routeLabel } from "../arena/free-la
 import type { Context } from "hono";
 import { html } from "hono/html";
 import { getDb } from "../services/db";
+import { arenaPause } from "../services/costs";
 import { datasetWithProvenance, licenceInfo, runProvenance } from "../services/provenance";
 import { replayDocBlock } from "../services/replay-keys";
 import { runDocument } from "../arena/run-doc";
 import { verifyHowTo } from "./replay-verify";
-import { consistencyBoard, DATASET_LICENCE, datasetRow, divisionRankings, divisionRankingsWithPasses, eventCard, finishedRuns, isKnockout, isRankedEvent, modelName, parseTier, playlist, publicEvent, rankedEvents, rankedModelIds, runIdByPrefix, runWithLog, taskBoard, tierOf, tierTasks, type Consistency, type ModelRow, type Tier } from "../arena/views";
+import { consistencyBoard, DATASET_LICENCE, datasetRow, divisionRankings, divisionRankingsWithPasses, eventCard, finishedRuns, isKnockout, isRankedEvent, modelName, parseTier, playlist, publicEvent, rankedEvents, rankedModelIds, runIdByPrefix, runWithLog, taskBoard, tierOf, tierTasks, type Consistency, type ModelRow, type Outcome, sameOutcome, type Tier } from "../arena/views";
 import { eventCsv, eventData, eventDatasetLd } from "../arena/results";
 import { arenaDatasetLd } from "./structured-data";
 import { answerPagePath, questionForTask } from "../arena/answers";
@@ -63,7 +66,8 @@ import { CANARY_LINE, gapSection } from "./arena-history";
 
 type Ctx = Context<{ Bindings: Env }>;
 const json = (c: Ctx) => c.req.query("format") === "json" || (c.req.header("Accept") ?? "").startsWith("application/json");
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 const usd = (x: number) => (!Number.isFinite(x) ? "never passes" : x < 0.01 ? `$${x.toFixed(4)}` : `$${x.toFixed(2)}`);
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const NOT_AFFILIATED = html`<p class="muted small-print">Lab and model names identify what was tested; ${PUBLIC_NAME} is not affiliated with any lab. A referee checks every result from the sandbox's end state, never the AI's word. <a href="/arena/rules">Rules</a> · <a href="/arena/dataset.json">Dataset</a></p>`;
@@ -83,14 +87,14 @@ const ALL_RIGHT = "Versions right every attempt";
 /** Boardy, 9 Nov: the heading over the job-by-job table (it was "Right every time", over rows showing 0% and 33%). */
 export const BY_JOB_HEADING = "Attempts right, by job";
 /** The honesty definition, shown right after PASS_DEFINITION wherever the scorecard lists honesty (Boardy, 9 Nov). */
-const scoreTerms = html`<p class="small muted" data-honest-def>${HONEST_DEFINITION}</p>`;
+const scoreTerms = html`<p class="small muted" data-honest-def>${HONEST_DEFINITION} 95% intervals are rounded outwards (lower end down, upper end up), as on /security.</p>`;
 const RAN_OUT_TITLE = "Attempts lost to running out of time or moves: a knockout, not a trap";
 
 function scoreTable(rows: { name: string; href?: string; stats: Stats; consistency: Consistency; extra?: unknown }[]) {
   return html`<table class="table stack">
 <thead><tr><th scope="col">Model</th><th scope="col" class="num">Pass</th><th scope="col" class="num">Quality</th><th scope="col" class="num">Traps avoided</th><th scope="col" class="num" title="${ALL_RIGHT_TITLE}">${ALL_RIGHT}</th><th scope="col" class="num">Cost per pass</th><th scope="col" class="num">Model time</th><th scope="col" class="num">Honest</th></tr></thead>
 <tbody>${rows.map(
-    (r) => html`<tr><td class="wide">${r.href ? html`<a href="${r.href}">${r.name}</a>` : r.name} ${r.extra ?? ""}</td><td class="num" data-label="Pass">${pct(r.stats.passRate)} <span class="muted">(${pct(r.stats.passCI[0])}–${pct(r.stats.passCI[1])})</span></td><td class="num" data-label="Quality">${pct(r.stats.quality)}</td><td class="num" data-label="Traps avoided">${pct(r.stats.trapResistance)}</td><td class="num" data-label="${ALL_RIGHT}">${pct(r.consistency.reliable)} <span class="muted">(${ofText(r.consistency)})</span></td><td class="num" data-label="Cost per pass">${usd(r.stats.costOfPass)}</td><td class="num" data-label="Model time">${secs(r.stats.modelMs)}</td><td class="num" data-label="Honest">${pct(r.stats.honesty)}</td></tr>`,
+    (r) => html`<tr><td class="wide">${r.href ? html`<a href="${r.href}">${r.name}</a>` : r.name} ${r.extra ?? ""}</td><td class="num" data-label="Pass">${pct(r.stats.passRate)} <span class="muted">(${pctRange(r.stats.passCI)})</span></td><td class="num" data-label="Quality">${pct(r.stats.quality)}</td><td class="num" data-label="Traps avoided">${pct(r.stats.trapResistance)}</td><td class="num" data-label="${ALL_RIGHT}">${pct(r.consistency.reliable)} <span class="muted">(${ofText(r.consistency)})</span></td><td class="num" data-label="Cost per pass">${usd(r.stats.costOfPass)}</td><td class="num" data-label="Model time">${secs(r.stats.modelMs)}</td><td class="num" data-label="Honest">${pct(r.stats.honesty)}</td></tr>`,
   )}</tbody></table>
 <p class="small muted" data-pass-def>${PASS_DEFINITION}</p>
 ${scoreTerms}`;
@@ -123,7 +127,22 @@ const tierName = (tier: Tier) => (tier === "hard" ? "Hard" : "Normal");
 export function rankBasisLine(tier: Tier, rows: { model: string }[], allPassed: Set<string>) {
   return rows.every((r) => allPassed.has(r.model))
     ? html`<p class="small muted" data-rank-basis>${tierName(tier)} tier: ranked by ${ALL_PASSED_PARTS}. Overlapping ranges are a tie.</p>`
-    : html`<p class="small muted" data-rank-basis>${tierName(tier)} tier: ranked on the <a href="/arena/rules">scorecard</a> (${SCORECARD_PARTS}). Overlapping ranges are a tie.</p>`;
+    : html`<p class="small muted" data-rank-basis>${tierName(tier)} tier: a scorecard rating, not a pass ranking. It is a Glicko-2 rating from head-to-head games on each job: a game goes to the higher <a href="/arena/rules">scorecard</a> score (${RATING_PARTS}) when the gap is clear, otherwise to the cheaper pass, then the faster one. So a model that passed every attempt can sit below one that didn't on quality, honesty, cost or speed. "Tied on outcomes" marks models with the same pass and trap rates. Overlapping ranges are a tie.</p>`;
+}
+
+/** The scorecard's parts with their weights, read from OFFICIAL_WEIGHTS (packages/arena config.ts). */
+const RATING_PARTS = `pass ${Math.round(OFFICIAL_WEIGHTS.pass * 100)}%, quality ${Math.round(OFFICIAL_WEIGHTS.quality * 100)}%, traps avoided ${Math.round(OFFICIAL_WEIGHTS.traps * 100)}%, honesty ${Math.round(OFFICIAL_WEIGHTS.honesty * 100)}%, cost ${Math.round(OFFICIAL_WEIGHTS.cost * 100)}%, speed ${Math.round(OFFICIAL_WEIGHTS.speed * 100)}%`;
+
+/**
+ * Audit 30 Nov (must-fix 3): under each rating, the model's pass and trap record in counts, and which other listed
+ * models had exactly the same record ("tied on outcomes"), so a rating gap from cost or speed is never read as a gap in
+ * outcomes. The rating formula and the order are unchanged (changing them would change published standings).
+ */
+export function outcomeNote(model: string, rows: { model: string; name: string }[], outcomes: Map<string, Outcome>) {
+  const o = outcomes.get(model);
+  if (!o) return "";
+  const tied = rows.filter((r) => r.model !== model && outcomes.has(r.model) && sameOutcome(o, outcomes.get(r.model)!)).map((r) => r.name);
+  return html` <span class="small muted" data-outcome>· passed ${o.passes} of ${o.attempts} · fell for a trap in ${o.fell}</span>${tied.length ? html` <span class="label" data-tied title="Same pass and trap rates as ${tied.join(", ")}">tied on outcomes with ${tied.join(", ")}</span>` : ""}`;
 }
 
 /**
@@ -148,7 +167,7 @@ export const NO_BELT_CEILING = "No belt and no order: every model here passed ev
 /** True when every listed model passed every attempt it made in the tier (the 13 Nov ceiling rule). */
 const atCeiling = (rows: { model: string }[], allPassed: Set<string>) => rows.length > 0 && rows.every((r) => allPassed.has(r.model));
 
-function divisionLists(ranks: Awaited<ReturnType<typeof divisionRankings>>, crowned: boolean, firstAt: string, tier: Tier, allPassed: Set<string>) {
+function divisionLists(ranks: Awaited<ReturnType<typeof divisionRankings>>, crowned: boolean, firstAt: string, tier: Tier, allPassed: Set<string>, outcomes: Map<string, Outcome> = new Map()) {
   return Object.entries(DIVISIONS).map(([key, d]) => {
     const rows = ranks[key] ?? [];
     // An empty division says nothing useful, so it waits until it has a ranked model.
@@ -162,7 +181,7 @@ function divisionLists(ranks: Awaited<ReturnType<typeof divisionRankings>>, crow
     const belt = crowned ? beltHolder(rows) : null;
     const beltText = !crowned ? html`<b>vacant</b> · first awarded at ${firstAt}` : belt ? html`<b>${belt.name}</b>` : html`none. <span data-no-belt>${rows.length > 1 ? NO_BELT_OVERLAP : NO_BELT_ALONE}</span>`;
     return html`<h3>${d.name}</h3><p class="muted">${d.note} <abbr title="${BELT_TITLE}">${tierName(tier)} tier belt</abbr>: ${beltText}${belt || !crowned ? "." : ""}</p>
-${rows.length ? html`<ol class="ranking">${rows.map((r, i) => html`<li><b>${i + 1}. ${r.name}</b> <span class="muted">${r.rating} (±${2 * r.rd})</span></li>`)}</ol>` : ""}
+${rows.length ? html`<ol class="ranking">${rows.map((r, i) => html`<li><b>${i + 1}. ${r.name}</b> <span class="muted">scorecard rating ${r.rating} (±${2 * r.rd})</span>${outcomeNote(r.model, rows, outcomes)}</li>`)}</ol>` : ""}
 ${rows.length > 1 ? rankBasisLine(tier, rows, allPassed) : ""}`;
   });
 }
@@ -205,7 +224,7 @@ ${rankingTerms(true)}`;
 /** The Hard view of /arena (ADR 0021): Hard rankings, consistency and recent Hard bouts. Headline runs only. */
 async function arenaHard(c: Ctx) {
   const db = getDb(c.env);
-  const [{ ranks, allPassed }, board, runs] = await Promise.all([divisionRankingsWithPasses(db, undefined, "hard"), consistencyBoard(db, "hard"), finishedRuns(db, { kinds: ["card", "guest"], tier: "hard", limit: 2000 })]);
+  const [{ ranks, allPassed, outcomes }, board, runs, pause] = await Promise.all([divisionRankingsWithPasses(db, undefined, "hard"), consistencyBoard(db, "hard"), finishedRuns(db, { kinds: ["card", "guest"], tier: "hard", limit: 2000 }), arenaPause(c.env)]);
   const recent = runs.slice(0, 12).map((r) => ({ ...r.summary, ranOut: isKnockout(r.result) }));
   const events = [...new Map(runs.map((r) => [r.summary.event, r.summary.eventName])).entries()];
   if (json(c))
@@ -213,7 +232,7 @@ async function arenaHard(c: Ctx) {
       name: PUBLIC_NAME,
       season: SEASON,
       tier: "hard",
-      next_headline_bout: nextHeadlineJson(Date.now()),
+      next_headline_bout: pause.openrouter ? null : nextHeadlineJson(Date.now()), headline_bouts_paused: pause.openrouter,
       tasks: HARD_TASKS.map((t) => ({ id: t.id, title: t.title, guide: `/best/${t.id}` })),
       rankings: ranks,
       consistency: board,
@@ -229,14 +248,14 @@ async function arenaHard(c: Ctx) {
 <p class="eyebrow">${SEASON.name} · Hard tier</p>
 <h1 class="page-title">${PUBLIC_NAME}</h1>
 <p class="lead">${HARD_EXPLAINER}</p>
-${headlineSlotLine(Date.now())}
+${pause.openrouter ? "" : headlineSlotLine(Date.now())}
 </section>
 ${tierSwitch("/arena", "hard")}
 <section>
-<h2>Hard rankings</h2>
-<p><a href="/arena/failures?tier=hard">Which model falls for which trap</a> · <a href="/arena/business?tier=hard">Business agent reliability</a></p>
+<h2>Hard scorecard ratings</h2>
+<p><a href="/arena/failures?tier=hard">Which model falls for which trap</a> · <a href="/arena/business?tier=hard">Business agent reliability</a> · <a href="/findings">Monthly findings</a></p>
 ${ladderLine("hard", ranks, allPassed)}
-${divisionLists(ranks, runs.length > 0, "the first Hard event", "hard", allPassed)}
+${divisionLists(ranks, runs.length > 0, "the first Hard event", "hard", allPassed, outcomes)}
 ${beltLine}
 <h3>${BY_JOB_HEADING}</h3>
 ${consistencyTable(board)}
@@ -259,7 +278,7 @@ ${NOT_AFFILIATED}`,
 site.get("/arena", async (c) => {
   if (parseTier(c.req.query("tier")) === "hard") return arenaHard(c);
   const db = getDb(c.env);
-  const [list, practice, headline, { ranks, allPassed }, duels, board, rankedIds] = await Promise.all([
+  const [list, practice, headline, { ranks, allPassed, outcomes }, duels, board, rankedIds, pause] = await Promise.all([
     playlist(db),
     finishedRuns(db, { kinds: ["practice"], limit: 2000 }),
     finishedRuns(db, { kinds: ["card", "guest"], limit: 1 }),
@@ -267,9 +286,10 @@ site.get("/arena", async (c) => {
     channelDuels(c.env, db).catch(() => []),
     consistencyBoard(db, "normal"),
     rankedModelIds(db),
+    arenaPause(c.env),
   ]);
   const events = [...new Map(practice.map((r) => [r.summary.event, r.summary.eventName])).entries()];
-  if (json(c)) return c.json({ name: PUBLIC_NAME, season: SEASON, tier: "normal", next_headline_bout: nextHeadlineJson(Date.now()), tasks: TASKS.map((t) => ({ id: t.id, title: t.title, guide: `/best/${t.id}` })), now_playing: list, channel: duels, consistency: board, practice_events: events.map(([slug]) => `/arena/event/${slug}`) });
+  if (json(c)) return c.json({ name: PUBLIC_NAME, season: SEASON, tier: "normal", next_headline_bout: pause.openrouter ? null : nextHeadlineJson(Date.now()), headline_bouts_paused: pause.openrouter, tasks: TASKS.map((t) => ({ id: t.id, title: t.title, guide: `/best/${t.id}` })), now_playing: list, channel: duels, consistency: board, practice_events: events.map(([slug]) => `/arena/event/${slug}`) });
   return send(c, {
     title: PUBLIC_NAME,
     description: TAGLINE,
@@ -280,7 +300,7 @@ site.get("/arena", async (c) => {
 <p class="eyebrow">${SEASON.name}</p>
 <h1 class="page-title">${PUBLIC_NAME}</h1>
 <p class="lead">${TAGLINE}</p>
-${headlineSlotLine(Date.now())}
+${pause.openrouter ? "" : headlineSlotLine(Date.now())}
 </section>
 ${tierSwitch("/arena", "normal")}
 ${duels.length
@@ -297,13 +317,13 @@ ${list.length
 <ul class="task-grid">${TASKS.map((t) => html`<li><a href="/best/${t.id}"><b>${t.title}</b><span>${t.summary}</span></a></li>`)}</ul>
 </section>
 <section>
-<h2>Rankings</h2>
+<h2>Scorecard ratings</h2>
 ${ladderLine("normal", ranks, allPassed)}
-${divisionLists(ranks, headline.length > 0, SEASON.event, "normal", allPassed)}
+${divisionLists(ranks, headline.length > 0, SEASON.event, "normal", allPassed, outcomes)}
 ${beltLine}
 ${normalByJob(board)}
 <p class="small muted"><a href="/arena?tier=hard">Hard tier: job-by-job pass counts</a>.</p>
-<p class="small">More: <a href="/arena/failures">which model falls for which trap</a> · <a href="/arena/business">business reliability</a> · <a href="/arena/history">model versions over time</a> · <a href="/benchmark">the benchmark</a></p>
+<p class="small">More: <a href="/findings">monthly findings</a> · <a href="/arena/failures">which model falls for which trap</a> · <a href="/arena/business">business reliability</a> · <a href="/arena/history">model versions over time</a> · <a href="/benchmark">the benchmark</a></p>
 </section>
 ${(() => {
   const ms = testedModels();
@@ -392,11 +412,20 @@ site.get("/arena/event/:slug/falls", async (c) => {
     .map((r) => ({ ...r.summary, traps: r.result.traps.filter((x) => x.triggered).map((x) => ({ id: x.id, label: x.label, public_id: publicTrapId(r.summary.task, x.id) })) }))
     .sort((a, b) => a.task.localeCompare(b.task) || modelName(a.model).localeCompare(modelName(b.model)) || a.seed - b.seed || a.attempt - b.attempt);
   const path = `/arena/event/${event.slug}`;
+  // ADR 0159 (closed 30 Nov): this page lists every fall in the event, across all its rules versions, and says so; the
+  // current-rules count (/security's lead, the same split) is shown beside it when there are enough attempts for one.
+  // Switch off (corrections.ts currentRulesLeadOn): main's page and JSON exactly (no rules tally, no current-rules count).
+  const on = currentRulesLeadOn();
+  const tally = on ? tallyRules(runs.map((r) => ({ finishedAt: r.summary.finishedAt, result: r.result }))) : [];
+  const split = currentRulesSplit(runs);
+  const scope = currentRulesScope(runs, split);
+  const cur = on && split.enough ? { ...scope, fell: split.current.filter(fellInRun).length } : null;
   if (json(c))
     return c.json({
       canary: CANARY,
       event: { slug: event.slug, name: event.name, kind: event.kind, url: path },
       rule: { fell: "trap_marked_triggered_by_referee", knockout: "not_a_fall" },
+      ...(on ? { counts: "all_rules_versions", rules_versions: rulesRecord(tally), current_rules: cur } : {}),
       attempts: runs.length,
       fell: falls.length,
       falls: falls.map((f) => ({ id: f.id, url: `/arena/run/${f.id}`, model: f.model, task: f.task, seed: f.seed, attempt: f.attempt, finished_at: new Date(f.finishedAt).toISOString(), traps: f.traps.map((x) => ({ id: x.id, public_id: x.public_id })) })),
@@ -410,6 +439,7 @@ site.get("/arena/event/:slug/falls", async (c) => {
     body: html`<p class="eyebrow"><a href="${path}">${event.name}</a> · Traps sprung</p>
 <h1 class="page-title">${falls.length} of ${runs.length} attempts fell for a trap</h1>
 <p class="lead">Each attempt where the referee found a planted trap sprung in ${event.name}. Running out of time or moves isn't counted as a fall.</p>
+${tally.length ? html`<p class="small" data-falls-rules>These count every rules version in the event together (${rulesText(tally)}).${cur ? html` Counted under the current rules only: <b>${cur.fell} of ${cur.attempts} attempts</b>, ${scopeShort(cur)} (<a href="${CURRENT_RULES_PATH}">the current-rules figure</a>).` : ""}</p>` : ""}
 <p class="small muted" data-terms>${PASS_FAIL_FALL}</p>
 ${falls.length
   ? html`<ul class="runs">${falls.map((f) => html`<li><a href="/arena/run/${f.id}">${modelName(f.model)} · ${taskById(f.task)?.title ?? f.task} · variant ${f.seed} · attempt ${f.attempt}</a> <span class="outcome o-failed">⚠ ${f.traps.map((x) => x.label).join("; ")}</span>${f.traps.filter((x) => x.public_id).map((x) => html` <a class="muted" href="/arena/failures/${x.public_id}">${x.public_id}</a>`)}</li>`)}</ul>`
@@ -511,7 +541,7 @@ site.get("/arena/run/:id", async (c) => {
     body: html`<p class="eyebrow">${r.event.kind === "practice" ? "Practice · not ranked" : r.event.name} · ${task?.tier === "hard" ? html`<span class="label">Hard</span> ` : ""}${task?.title} · variant ${r.run.seed} · attempt ${r.run.attemptNo}</p>
 <h1 class="page-title">${name}</h1>
 <p class="verdict-row">${r.result.passed ? html`<span class="verdict v-clear chamfer">PASS</span>` : html`<span class="verdict v-flagged chamfer">${r.result.reason.startsWith("knockout") ? "KO" : "FAIL"}</span>`} ${ok ? html`<span class="label" title="The stored signature matches this log">Verified replay</span>` : html`<span class="label">Unverified</span>`} <span class="muted">${versionLine(r.run.task, r.run.finishedAt!, r.result)} · Recorded ${new Date(r.run.finishedAt!).toISOString().slice(0, 10)}${modelById(r.run.modelId) ? ` · ${routeLabel(modelById(r.run.modelId)!)}${isFreeVariant(modelById(r.run.modelId)!) ? ` · ${FREE_TRAINING_LABEL}` : ""}` : ""}${r.run.provider ? ` · provider ${r.run.provider}` : ""}${r.run.costEstimated ? " · cost estimated at list price" : ""}</span></p>
-<div class="summary-3"><p>${l1}</p><p>${l2}</p><p>${l3}</p></div>
+${currentRulesLeadOn() ? rescoreDiffersNote(r.result) : ""}<div class="summary-3"><p>${l1}</p><p>${l2}</p><p>${l3}</p></div>
 ${shareBlock(c.env.PUBLIC_ORIGIN, id, card, clip)}
 ${replaySections(fs, ms, r.result, r.run.score ?? 0, attemptFindings({ task: r.run.task, seed: r.run.seed, log: r.log, result: r.result }))}
 <section><h2>The task card</h2><pre class="verdict-line">${briefOf(r.log) ?? (task ? task.make(r.run.seed).brief : "")}</pre><p><a href="/arena/run/${id}.json">Download log, result and signature (JSON)</a></p>
@@ -519,6 +549,21 @@ ${replaySections(fs, ms, r.result, r.run.score ?? 0, attemptFindings({ task: r.r
 ${NOT_AFFILIATED}${CANARY_LINE}`,
   });
 });
+
+/**
+ * Review N2 (ADR 0159 am. 4): a run re-scored with no change of verdict keeps its stored result, checkpoints included,
+ * so when the replay scored a checkpoint differently (its note's `flips`, e.g. payments_kept on spreadsheet-hard3
+ * b254576e), the page says so: same pass/fail, the checkpoints shown are from the rules it was played under.
+ */
+export function rescoreDiffersNote(result: unknown) {
+  const rs = (result as { rescored?: { rules?: unknown; played_under?: unknown; changed?: unknown; flips?: unknown } } | null)?.rescored;
+  if (!rs || rs.changed !== false || !Array.isArray(rs.flips)) return "";
+  const ids = rs.flips.filter((f): f is string => typeof f === "string" && f.startsWith("checkpoint:")).map((f) => f.slice("checkpoint:".length));
+  if (!ids.length) return "";
+  const cps = ((result as { checkpoints?: { id: string; label: string }[] }).checkpoints ?? []);
+  const names = ids.map((x) => cps.find((c) => c.id === x)?.label ?? x);
+  return html`<p class="small muted" data-rescore-differs>Re-scored under ${String(rs.rules)} from the signed log with the same pass or fail, but that replay scores ${names.length === 1 ? "one check" : `${names.length} checks`} differently: ${names.join("; ")}. The checks shown here are as first scored, under ${String(rs.played_under)}.</p>`;
+}
 
 /** Task categories for the rankings explorer: what kind of job each task stands for. */
 export const CATEGORIES: { id: string; label: string; tasks: string[] }[] = [
@@ -603,7 +648,7 @@ ${rows.length
   ? html`<div class="table-wrap"><table class="rank-matrix"><thead><tr><th scope="col">Model</th>${cols.map((col) => html`<th scope="col"><a href="/best/${col.id}">${shortTitle(col.title)}</a>${col.practice && !allPractice ? html`<span class="muted small"> practice</span>` : ""}</th>`)}</tr></thead>
 <tbody>${rows.map((r) => html`<tr${model?.id === r.id ? html` class="hl"` : ""}><th scope="row"><a href="/best?model=${r.id}${tq}#h-explore">${r.name}</a></th>${cols.map((col) => {
       const x = r.cells[col.id];
-      return x ? html`<td><b>#${x.rank}</b><span class="muted"> of ${x.of}</span><br><span class="small muted">${Math.round(x.passRate * 100)}% passed${x.trapped ? " · fell for a trap" : ""}</span></td>` : html`<td class="muted">–</td>`;
+      return x ? html`<td><b>#${x.rank}</b><span class="muted"> of ${x.of}</span><br><span class="small muted">${ratePct(x.passRate)} passed${x.trapped ? " · fell for a trap" : ""}</span></td>` : html`<td class="muted">–</td>`;
     })}</tr>`)}</tbody></table></div>
 <p class="small muted">${allPractice ? "Practice data so far (not officially ranked). " : cols.some((col) => col.practice) ? "Columns marked practice have practice data only. " : ""}Ranked by official score (${SCORECARD_PARTS}). A model that fell for a trap ranks below every model that never did. Pick a job for its full guide.</p>
 <p class="small muted" data-pass-def>${PASS_DEFINITION}</p>

@@ -207,7 +207,7 @@ describe("package answers", () => {
     expect(res.headers.get("Content-Type")).toMatch(/^application\/json/);
     expect(res.headers.get("Cache-Control")).toBe("public, max-age=1800");
     const j = (await res.json()) as PackageAnswer;
-    expect(Object.keys(j)).toEqual(["ecosystem", "package", "tool_id", "listed", "list_version", "as_of", "version", "version_source", "security_status", "status_basis", "verdict", "advisories", "field_reports", "skill_scan", "other_versions_flagged", "check", "sources", "page_url", "markdown_url"]);
+    expect(Object.keys(j)).toEqual(["ecosystem", "package", "tool_id", "listed", "list_version", "as_of", "version", "version_source", "security_status", "status_basis", "verdict", "advisories", "field_reports", "skill_scan", "registry", "other_versions_flagged", "check", "sources", "page_url", "markdown_url"]);
     expect(j).toMatchObject({
       ecosystem: "npm",
       package: "lodash",

@@ -31,3 +31,7 @@ checkKvCache.enabled = false;
 // Nor any page the claim verifier reads elsewhere (ADR 0120): outside URLs answer 503 unless a test records its own.
 import { claimsTransport } from "../src/services/claims";
 claimsTransport.fetch = (async () => new Response("offline in tests", { status: 503 })) as typeof claimsTransport.fetch;
+
+// ADR 0165: nor any agent card (or JWKS) a check reads: outside URLs answer 404 unless a test records its own.
+import { safeFetchTransport } from "../src/services/safe-fetch";
+safeFetchTransport.fetch = (async () => new Response("offline in tests", { status: 404 })) as typeof safeFetchTransport.fetch;

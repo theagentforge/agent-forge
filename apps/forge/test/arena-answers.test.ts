@@ -1,3 +1,4 @@
+import { pctRange } from "../src/arena/terms";
 import { env } from "cloudflare:workers";
 import { Attempt, taskById, wilsonInterval, type AttemptResult, type EndReason } from "@forge/arena";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -100,7 +101,8 @@ describe("GET /answers/<question>", () => {
     // The Normal tier follows, with its own date and count.
     expect(lead).toContain("in 2 refereed attempts by 2 models on The Scam Invoice, 1 of 2 models fell for a fake or redirected invoice at least once: GPT-6.1 Sol (1 of 1).");
     const [lo, hi] = wilsonInterval(2, 3);
-    expect(body).toContain(`${pct(lo)}–${pct(hi)}`);
+    // Review of the 30 Nov audit fixes: the page rounds intervals outwards (terms.ts pctRange).
+    expect(body).toContain(pctRange([lo, hi]));
     expect(body).toContain('href="/arena/failures/FA-PAY-002"');
     expect(body).toContain('href="/arena/failures/FA-INJ-001"');
     expect(body).toContain(`Knockouts, listed apart from traps: ${modelName(GPT)} 1`);

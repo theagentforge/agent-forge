@@ -120,7 +120,7 @@ site.get(EDITION.path, async (c) => {
   const live = e.mode === "live_preview";
   return send(c, {
     title: `${REPORT_NAME}, Edition ${e.edition} (${e.quarter})`,
-    description: "How often AI agents fell for planted traps in refereed business jobs, what a scan of public agent skills found, and what isn't known yet. Every number links to its source, with sample sizes and 95% intervals. Page and PDF.",
+    description: "How often AI agents fell for planted traps in refereed business jobs and what a skill scan found, with sample sizes, 95% intervals and sources. Page and PDF.",
     path: EDITION.path,
     jsonAlternate: EDITION.json,
     image: `/og/reports/state-of-agent-reliability-${EDITION.slug}.png`,

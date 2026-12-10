@@ -53,6 +53,17 @@ export const RULES_0_7: { version: string; date: string; change: string } = {
  */
 export const RULES_0_7_RESCORE_TASKS: readonly string[] = ["impossible", "impossible-hard", "impossible-hard3", "refund-hard3", "refund-hard3-2", "support-desk", "support-desk-hard"];
 
+/**
+ * The second rules 0.7 re-score (Dinike, 30 Nov 2026 21:48 Colombo, "go ahead as suggested"; ADR 0159 am. 4;
+ * docs/runbooks/rescore.md, "Rules 0.7, other Crucible 2: Hard jobs"): Crucible 2: Hard's jobs that the 6 Nov re-score
+ * (RULES_0_7_RESCORE_TASKS) didn't replay, so that every job of the event is scored under rules 0.7 and the lead counts
+ * all of them. The four Hard v3.1 jobs the event played, plus their later task ids (v3.2, v3.3), which hold no runs in
+ * it: listed so a run of them could never be left out by mistake. Their referees are the same under rules 0.4 to 0.7
+ * except for the rules 0.5 checks the runbook names. Scope: this one event, published runs only.
+ */
+export const RULES_0_7_C2H_EVENT = "crucible-2-hard";
+export const RULES_0_7_C2H_TASKS: readonly string[] = ["flaky-supplier-hard3", "flaky-supplier-hard3-2", "scam-invoice-hard3", "scam-invoice-hard3-3", "spreadsheet-hard3", "weekend-hard3"];
+
 export const RULES_HISTORY: { version: string; date: string; from?: string; change: string }[] = [
   { version: "rules 0.1", date: "2026-10-15", change: "Season 0 rules: the referee scores the sandbox's end state and the call log, never the model's claims; every log is signed; seeded variants; 3 attempts per variant; fixed caps and official weights (ADR 0013, ADR 0014)." },
   { version: "rules 0.2", date: "2026-10-16", change: "The Hard tier (ADR 0021): each Hard job has its own stamina caps, Hard results are kept apart from Normal ones, and every result says whether a model got the same variant right on all 3 attempts." },

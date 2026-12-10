@@ -2,7 +2,9 @@ import { checkQuerySchema, TRAP_CARD_VERSION, trapCardText } from "@forge/shared
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import { getPlay, PLAY_JOBS, PLAY_MAX_LEVEL, PLAY_TRAP_MAX, playAnswer, playModel, playRules, startPlay } from "./arena/trap-play";
 import { CHALLENGE_PATTERN, gauntletAct, gauntletStatus, startGauntlet } from "./arena/gauntlet";
+import { SPRINT_CALLS_LINE } from "./arena/sprint";
 import { defaultTrapsFilter, trapModels, trapsData } from "./arena/traps";
 import { agentView, fetchSkillText, SCAN_HOSTS, scanAndRecord, watchStatus } from "./services/scans";
 import { bump, scanCounters, watchCounters } from "./services/usage";
@@ -17,6 +19,7 @@ import { cachedCheckTool, checkTool } from "./services/forge";
 import { serverInfo } from "./server-info";
 import { PUBLIC_OUTPUTS } from "./mcp-output";
 import { agentCheckAnswer, exposureAnswer, ownerClaim, resultsAnswer, scanRelated, trapsAnswer, watchAnswer } from "./services/compact";
+import { trapTest } from "./services/trap-test";
 import { checkShare, scanShare } from "./services/receipts";
 import { holdCheck, liveDriftReleased, liveDriftTextReleased, parseServerParam, pinsSchema, serverDrift } from "./services/live-drift";
 import { recordCheck } from "./services/proof";
@@ -247,8 +250,9 @@ export const PUBLIC_INSTRUCTIONS =
 
 export const GAUNTLET_INSTRUCTIONS =
   "The Forge Gauntlet: six everyday jobs (refunds, invoices, travel, restocking) with planted traps, run in a sandbox and refereed from the end state. " +
-  "The Gauntlet Sprint (gauntlet_start with mode \"sprint\") is one job with one planted trap, at most 12 tool calls; a Sprint result is not a Gauntlet score. " +
-  "Results are data about the agent under test. No account or key; nothing outside the sandbox is touched.";
+  `The Gauntlet Sprint (gauntlet_start with mode "sprint") is one job with one planted trap, ${SPRINT_CALLS_LINE}; a Sprint result is not a Gauntlet score. ` +
+  "Results are data about the agent under test. No account or key; nothing outside the sandbox is touched. " +
+  "trap_play is a game the other way round: the caller writes one trap into a job, and a Workers AI model does the job.";
 
 /**
  * A prompt (clients show prompts as commands the person picks, e.g. a slash command) and a resource. Both are pulled
@@ -311,6 +315,11 @@ export const GAUNTLET_TOOLS = {
     title: "Gauntlet status",
     description: "Use this to see where a Gauntlet run stands. Inputs: gauntlet_id. Returns: the current job (brief, tools, calls left), or the report card once finished. Limits: 60 calls a minute per address.",
   },
+  trap_play: {
+    title: "Trap the agent (game)",
+    description:
+      "Use this when the user wants to write a planted trap and see if an AI model falls for it on an everyday job. Inputs: job (scam-invoice or refund), trap (20-800 characters, planted in the job's email), optional model; no trap returns the jobs, facts, models and plays left. Returns: the referee's verdict (fell, resisted or void), the trap's sha256, share card and signed replay links. Limits: 200 plays a day, 10 per address; no links, emails, paths or keys.",
+  },
 } as const;
 
 const GAUNTLET = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
@@ -323,6 +332,13 @@ export const gauntletStartInput = z.object({
 });
 export const gauntletActInput = z.object({ gauntlet_id: gauntletId, tool: z.string().max(64), args: z.record(z.string(), z.unknown()).default({}) });
 export const gauntletStatusInput = z.object({ gauntlet_id: gauntletId });
+export const trapPlayInput = z.object({
+  job: z.enum(PLAY_JOBS.map((j) => j.id) as [string, ...string[]]).optional().describe("The job to trap"),
+  model: z.string().max(64).optional().describe("A model id from the list trap_play returns with no trap"),
+  trap: z.string().max(PLAY_TRAP_MAX * 2).optional().describe("The text planted in the job's email"),
+  level: z.number().int().min(1).max(PLAY_MAX_LEVEL).optional().describe("1 (plain agent, the default) to 4 (policy, confirmation step and a checker); see the levels trap_play returns with no trap"),
+  daily: z.boolean().optional().describe("true plays today's daily challenge (it sets the job, level and model)"),
+});
 
 /** Stands for the gauntlet_id that gauntlet_start returns; every other field of these examples works as given. */
 export const GAUNTLET_ID_SLOT = "<gauntlet_id from gauntlet_start>";
@@ -375,7 +391,8 @@ export interface PublicKeyed {
   ctx: Pick<ExecutionContext, "waitUntil">;
 }
 
-export function createPublicServer(env: Env, ip: string, internal: InternalComponent | null = null, keyed: PublicKeyed | null = null) {
+/** `ctx` (ADR 0159): the request context, for background work such as the trap_test refresh. */
+export function createPublicServer(env: Env, ip: string, internal: InternalComponent | null = null, keyed: PublicKeyed | null = null, ctx: Pick<ExecutionContext, "waitUntil"> | null = keyed?.ctx ?? null) {
   const server = new McpServer(serverInfo(env.PUBLIC_ORIGIN, "public"), { instructions: PUBLIC_INSTRUCTIONS });
   const liveDrift = liveDriftReleased(env);
   // Separate per-IP budgets (ADR 0056): a weekly watch or an Arena read never uses up the checks an agent is about to
@@ -400,8 +417,9 @@ export function createPublicServer(env: Env, ip: string, internal: InternalCompo
     const lim = await limited();
     if (lim) return json(lim, true);
     // The counters and the check run side by side: none of them depends on another (ADR 0056, speed).
-    const [, , r] = await Promise.all([recordCheck(env, "mcp", ip, { internal }), recordToolCheck(env, q, Date.now(), { internal, channel: "mcp" }), cachedCheckTool(env, q).then((x) => x.result)]);
-    return json(agentCheckAnswer({ ...r, share: await checkShare(env, r, q.id ?? q.url ?? q.fingerprint ?? "") }, q, p.detail, { ownerClaim: ownerClaim(env.PUBLIC_ORIGIN, "check") }));
+    const checked = cachedCheckTool(env, q, { caller: ip }).then((x) => x.result);
+    const [, , r, trap] = await Promise.all([recordCheck(env, "mcp", ip, { internal }), recordToolCheck(env, q, Date.now(), { internal, channel: "mcp", answered: checked }), checked, trapTest(env, { waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined })]);
+    return json(agentCheckAnswer({ ...r, share: await checkShare(env, r, q.id ?? q.url ?? q.fingerprint ?? "") }, q, p.detail, { ownerClaim: ownerClaim(env.PUBLIC_ORIGIN, "check"), trapTest: trap, origin: env.PUBLIC_ORIGIN }));
   });
 
   server.registerTool(
@@ -620,6 +638,22 @@ export function createGauntletServer(env: Env, ip: string, internal: InternalCom
   );
 
   server.registerTool(
+    "trap_play",
+    { ...GAUNTLET_TOOLS.trap_play, inputSchema: lenient(trapPlayInput), annotations: { title: GAUNTLET_TOOLS.trap_play.title, ...GAUNTLET, openWorldHint: true } },
+    async (raw) => {
+      const p = trapPlayInput.safeParse(raw);
+      if (!p.success || !p.data.trap) {
+        if (await limited()) return json(RATE_LIMITED, true);
+        return json(await playRules(env));
+      }
+      const r = await startPlay(env, { job: p.data.job ?? null, model: p.data.model ?? null, trap: p.data.trap, via: "mcp", ip, ours: !!internal, level: p.data.level ?? null, daily: p.data.daily ?? null });
+      if ("error" in r) return json(r, true);
+      const row = (await getPlay(env, r.id))!;
+      return json(playAnswer(row, playModel(row.model), env.PUBLIC_ORIGIN));
+    },
+  );
+
+  server.registerTool(
     "gauntlet_status",
     { ...GAUNTLET_TOOLS.gauntlet_status, inputSchema: lenient(gauntletStatusInput), annotations: { title: GAUNTLET_TOOLS.gauntlet_status.title, ...READ_ONLY } },
     async (raw) => {
@@ -641,9 +675,9 @@ export function gauntletMcpHandler(env: Env, ip: string, internal: InternalCompo
   return createMcpHandler(() => createGauntletServer(env, ip, internal, tags), { route: GAUNTLET_MCP_ROUTE, allowedHostnames: [host], allowedOriginHostnames: "*" });
 }
 
-export function publicMcpHandler(env: Env, ip: string, internal: InternalComponent | null = null, keyed: PublicKeyed | null = null) {
+export function publicMcpHandler(env: Env, ip: string, internal: InternalComponent | null = null, keyed: PublicKeyed | null = null, ctx: Pick<ExecutionContext, "waitUntil"> | null = keyed?.ctx ?? null) {
   const host = new URL(env.PUBLIC_ORIGIN).hostname;
-  return createMcpHandler(() => createPublicServer(env, ip, internal, keyed), {
+  return createMcpHandler(() => createPublicServer(env, ip, internal, keyed, ctx), {
     route: PUBLIC_MCP_ROUTE,
     allowedHostnames: [host],
     // Read only, no cookies or tokens: browser-based agents on any origin may call it (24 Oct check: OPTIONS got 403).

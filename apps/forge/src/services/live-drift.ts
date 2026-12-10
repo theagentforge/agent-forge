@@ -1,7 +1,8 @@
 import { CANARY_ID } from "@forge/shared/drift-canary";
-import { CHANGE_CLASSES, comparePins, MONITOR_POLICY, optedOut, PIN_MATCHES, toolSet, type Pin, type PinMatch } from "@forge/shared/drift-monitor";
+import { canonicalJson, CHANGE_CLASSES, comparePins, MONITOR_POLICY, optedOut, PIN_MATCHES, toolSet, type Pin, type PinMatch } from "@forge/shared/drift-monitor";
 import { plainToolName, sha256Of, textLike, urlProblem } from "@forge/shared";
 import { z } from "zod";
+import { cachedPanelCounts, COMPARABLE_ALL_TIME, NOT_OPTED_OUT, type PanelCounts } from "./drift-panel";
 import { RECEIPT_SCHEMA, receiptToken } from "./receipts";
 
 // ADR 0151: what the site publishes from the live drift monitor (apps/drift-monitor writes the tables).
@@ -83,7 +84,14 @@ export interface Coverage {
     needs_config_declared: number;
     sse_not_polled: number;
     not_yet_attempted: number;
+    /**
+     * ADR 0161: endpoints (opted-out ones left out) with a successful poll at least COMPARABLE_GAP_HOURS after their
+     * first successful one. A count of polls, not a change rate.
+     */
+    endpoints_with_2plus_comparable_polls: number;
   };
+  /** ADR 0161: the dated, frozen panel and its observation window (counts of polls only; no change figures). Null where not shown. */
+  panel: PanelCounts | null;
   errors_by_class: Record<string, number>;
   /** Only when change figures are released (or in a founder's preview); null otherwise. */
   changes: ChangeTotals | null;
@@ -130,10 +138,10 @@ export async function changeTotals(db: D1Database): Promise<ChangeTotals> {
   };
 }
 
-export async function coverage(env: Pick<Env, "DB">, withChanges: boolean): Promise<Coverage> {
+export async function coverage(env: Pick<Env, "DB" | "KV">, withChanges: boolean, opts: { panel?: boolean } = {}): Promise<Coverage> {
   const db = env.DB;
   const live = "listed = 1 AND coalesce(registry_status, '') NOT IN ('deleted', 'canary')";
-  const [m, c, errs] = await Promise.all([
+  const [m, c, errs, panel] = await Promise.all([
     meta(db),
     db
       .prepare(
@@ -147,11 +155,13 @@ export async function coverage(env: Pick<Env, "DB">, withChanges: boolean): Prom
            coalesce(sum(CASE WHEN needs_config IS NOT NULL THEN 1 ELSE 0 END), 0) AS needs_config,
            coalesce(sum(CASE WHEN needs_config IS NULL AND transport != 'streamable-http' THEN 1 ELSE 0 END), 0) AS sse,
            coalesce(sum(CASE WHEN polls_total = 0 AND last_status IS NULL THEN 1 ELSE 0 END), 0) AS pending,
+           coalesce(sum(CASE WHEN ${COMPARABLE_ALL_TIME} AND ${NOT_OPTED_OUT} THEN 1 ELSE 0 END), 0) AS comparable2,
            max(last_poll_at) AS last_poll
-         FROM drift_servers WHERE ${live}`,
+         FROM drift_servers s WHERE ${live}`,
       )
       .first<Record<string, number | null>>(),
     db.prepare(`SELECT last_error_class AS k, count(*) AS n FROM drift_servers WHERE ${live} AND last_status = 'error' GROUP BY last_error_class`).all<{ k: string | null; n: number }>(),
+    opts.panel === false ? null : cachedPanelCounts(env),
   ]);
   const n = (k: string) => Number(c?.[k] ?? 0);
   return {
@@ -172,7 +182,9 @@ export async function coverage(env: Pick<Env, "DB">, withChanges: boolean): Prom
       needs_config_declared: n("needs_config"),
       sse_not_polled: n("sse"),
       not_yet_attempted: n("pending"),
+      endpoints_with_2plus_comparable_polls: n("comparable2"),
     },
+    panel,
     errors_by_class: Object.fromEntries(errs.results.map((r) => [r.k ?? "unknown", r.n])),
     changes: withChanges ? await changeTotals(db) : null,
   };
@@ -430,4 +442,158 @@ export async function snapshot(env: Pick<Env, "DB">, hex: string, view: DriftVie
   const listed = (JSON.parse(r.body) as { tools?: unknown[] }).tools ?? [];
   const set = await toolSet(Array.isArray(listed) ? listed : []);
   return { ...base, text_withheld: true, tools: set.tools.map((t) => ({ ...toolName("name", t.name), digest: t.raw, digest_normalised: t.normalised, digest_contract: t.contract })) };
+}
+
+// --- Drift inside a check (ADR 0158, build 2 of 26 Nov) ------------------------------------------------------------
+
+/**
+ * Which remote MCP server a check id names, if it could name one: an https URL (a remote endpoint), mcp-registry:<name>,
+ * or a bare Registry name (reverse-DNS namespace such as io.github.owner/name). Null for every other id: package ids,
+ * GitHub paths, bare package names and fingerprints never touch the drift tables.
+ */
+export function driftTarget(asked: string, canonical: string): { by: "url" | "registry_name"; values: string[] } | null {
+  const a = asked.trim();
+  if (/^https:\/\//i.test(canonical)) return { by: "url", values: [...new Set([a, canonical, `${canonical}/`])] };
+  const reg = /^mcp-registry:(.+)$/i.exec(a)?.[1] ?? (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[A-Za-z0-9._-]+$/i.test(a) ? a : null);
+  return reg ? { by: "registry_name", values: [reg.toLowerCase()] } : null;
+}
+
+/** What a check answer says about drift, by state. */
+export type CheckDrift =
+  | { data_kind: "forge_live_drift_check"; contract: typeof LIVE_DRIFT_CONTRACT; status: "withheld"; reason: "live_drift_not_public" }
+  | { data_kind: "forge_live_drift_check"; contract: typeof LIVE_DRIFT_CONTRACT; status: "not_monitored"; monitored: false; coverage_url: string }
+  | CheckDriftMonitored;
+
+export interface CheckDriftMonitored {
+  data_kind: "forge_live_drift_check";
+  contract: typeof LIVE_DRIFT_CONTRACT;
+  /** "monitored": at least one endpoint answered tools/list; "not_observed": listed and tried, never answered (yet). */
+  status: "monitored" | "not_observed" | "opted_out";
+  monitored: true;
+  /** The server's name in the official MCP Registry (on file, never the asked text). */
+  server: string;
+  endpoints: number;
+  /** The first successful tools/list of any of its endpoints: nothing in this record is older. */
+  monitored_since: string | null;
+  last_observed_at: string | null;
+  polls_total: number;
+  polls_ok: number;
+  /** Tool-definition change events observed (a tool's raw digest changed, or a tool was added or removed). */
+  tool_definition_changes: number;
+  /** Of those, how many kept the same Registry version and the same version the server reported, on both sides. */
+  same_version_changes: number;
+  whitespace_only_changes: number;
+  last_change_at: string | null;
+  /**
+   * The current contract, for pinning: per-tool `digest_contract` values (forge_watch servers[].pins with match
+   * "contract"), and one digest over all of them. `covers` says exactly what each one is a hash of.
+   */
+  contract_digest: {
+    digest: string | null;
+    covers: string;
+    per_tool: string;
+    from_endpoint: string | null;
+    observed_at: string | null;
+    tools: number;
+    /** Tools whose names aren't plain MCP tool names are left out of `pins` (ADR 0157), and counted here. */
+    names_withheld: number;
+    pins: Record<string, string>;
+    pins_truncated?: true;
+    pin_match: "contract";
+  } | null;
+  method_url: string;
+  answered_at: string;
+}
+
+/** Pins kept in a check answer; a server with more tools has the rest on /api/drift/tool. */
+export const CHECK_DRIFT_PINS_MAX = 100;
+export const SERVER_CONTRACT_COVERS =
+  "sha256 of canonical JSON (keys sorted) of {tool name: digest_contract} over every tool the endpoint listed at its last successful tools/list";
+export const TOOL_CONTRACT_COVERS = "digest_contract: sha256 of canonical JSON of {name, description, inputSchema, outputSchema} (absent outputSchema is null)";
+
+/**
+ * The drift facts a check answer carries for a remote MCP server. Behind the same switch as every other per-server drift
+ * figure (LIVE_DRIFT_PUBLIC): off, the answer says only that drift data is withheld. Opted-out endpoints are never
+ * answered; the drift canary is never a server here. Never throws: a failed read leaves the block out (null).
+ */
+export async function checkDrift(env: Pick<Env, "DB" | "PUBLIC_ORIGIN" | "LIVE_DRIFT_PUBLIC">, target: { by: "url" | "registry_name"; values: string[] }, now = Date.now()): Promise<CheckDrift | null> {
+  const head = { data_kind: "forge_live_drift_check", contract: LIVE_DRIFT_CONTRACT } as const;
+  if (!liveDriftReleased(env)) return { ...head, status: "withheld", reason: "live_drift_not_public" };
+  try {
+    const db = env.DB;
+    const where = target.by === "url" ? `remote_url IN (${target.values.map((_, i) => `?${i + 2}`).join(", ")})` : "lower(registry_name) = ?2";
+    const named = (
+      await db
+        .prepare(`SELECT registry_name FROM drift_servers WHERE id != ?1 AND coalesce(registry_status, '') != 'canary' AND ${where} ORDER BY listed DESC LIMIT 1`)
+        .bind(CANARY_ID, ...target.values)
+        .first<{ registry_name: string }>()
+    )?.registry_name;
+    if (!named) return { ...head, status: "not_monitored", monitored: false, coverage_url: `${env.PUBLIC_ORIGIN}/drift/coverage` };
+    const all = (await endpointsOf(db, "registry_name", named)).filter((e) => e.id !== CANARY_ID);
+    const rows = all.filter((e) => !e.opted_out);
+    const counts = rows.length
+      ? await db
+          .prepare(`SELECT id, polls_total, polls_ok FROM drift_servers WHERE id IN (${rows.map((_, i) => `?${i + 1}`).join(", ")})`)
+          .bind(...rows.map((e) => e.id))
+          .all<{ id: string; polls_total: number; polls_ok: number }>()
+      : { results: [] };
+    const ev = rows.length
+      ? await db
+          .prepare(
+            `SELECT count(*) AS n, coalesce(sum(same_version), 0) AS same, coalesce(sum(CASE WHEN change_class = 'whitespace_only' THEN 1 ELSE 0 END), 0) AS ws, max(observed_at) AS last
+             FROM drift_events WHERE server_id IN (${rows.map((_, i) => `?${i + 1}`).join(", ")})`,
+          )
+          .bind(...rows.map((e) => e.id))
+          .first<{ n: number; same: number; ws: number; last: number | null }>()
+      : null;
+    const observedRows = rows.filter((e) => e.last_ok_at !== null);
+    // Pins come from the endpoint asked about when it was answered, else the most recently observed one.
+    const asked = target.by === "url" ? observedRows.find((e) => target.values.includes(e.remote_url)) : undefined;
+    const primary = asked ?? [...observedRows].sort((a, b) => (b.last_ok_at ?? 0) - (a.last_ok_at ?? 0))[0];
+    let contract: CheckDriftMonitored["contract_digest"] = null;
+    if (primary) {
+      const tools = await digestsOf(db, primary.id);
+      const map = Object.fromEntries(tools.map((t) => [t.name, t.contract]));
+      const pins: Record<string, string> = {};
+      let withheld = 0;
+      for (const t of tools) {
+        if (plainToolName(t.name) === null) withheld++;
+        else if (Object.keys(pins).length < CHECK_DRIFT_PINS_MAX) pins[t.name] = t.contract;
+      }
+      contract = {
+        digest: tools.length ? await sha256Of(canonicalJson(map)) : null,
+        covers: SERVER_CONTRACT_COVERS,
+        per_tool: TOOL_CONTRACT_COVERS,
+        from_endpoint: primary.remote_url,
+        observed_at: iso(primary.last_ok_at),
+        tools: tools.length,
+        names_withheld: withheld,
+        pins,
+        ...(tools.length - withheld > CHECK_DRIFT_PINS_MAX ? { pins_truncated: true as const } : {}),
+        pin_match: "contract",
+      };
+    }
+    const firstObserved = rows.map((e) => e.first_observed_at).filter((x): x is number => x !== null).sort((a, b) => a - b)[0] ?? null;
+    return {
+      ...head,
+      status: !rows.length ? "opted_out" : observedRows.length ? "monitored" : "not_observed",
+      monitored: true,
+      server: named,
+      endpoints: rows.length,
+      monitored_since: iso(firstObserved),
+      last_observed_at: iso(observedRows.map((e) => e.last_ok_at ?? 0).sort((a, b) => b - a)[0] ?? null),
+      polls_total: counts.results.reduce((s, r) => s + Number(r.polls_total ?? 0), 0),
+      polls_ok: counts.results.reduce((s, r) => s + Number(r.polls_ok ?? 0), 0),
+      tool_definition_changes: Number(ev?.n ?? 0),
+      same_version_changes: Number(ev?.same ?? 0),
+      whitespace_only_changes: Number(ev?.ws ?? 0),
+      last_change_at: iso(ev?.last ?? null),
+      contract_digest: contract,
+      method_url: `${env.PUBLIC_ORIGIN}/drift/monitor`,
+      answered_at: new Date(now).toISOString(),
+    };
+  } catch (e) {
+    console.error("checkDrift failed", e);
+    return null;
+  }
 }

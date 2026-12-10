@@ -1,10 +1,12 @@
-import { CANARY, FRONTIER_PUBLIC_TASKS, LATER_HARD3_TASKS, HARD3_TASKS, HARD_TASKS, publicTrapId, rulesVersionAt, summarize, taskVersion, TASKS, wilsonInterval, type AttemptResult } from "@forge/arena";
+import { CANARY, playedUnderAt, FRONTIER_PUBLIC_TASKS, LATER_HARD3_TASKS, HARD3_TASKS, HARD_TASKS, publicTrapId, rulesVersionAt, summarize, taskVersion, TASKS, wilsonInterval, type AttemptResult } from "@forge/arena";
 import type * as t from "../db/schema";
 import type { Db } from "../services/db";
 import { csvCell } from "./business";
 import { rulesFields } from "./rules-label";
 import { LICENCE_ID, LICENCE_PATH, runProvenance, type Provenance } from "../services/provenance";
-import { GAP_METHOD, heldOutGap, weeklyPooledGap } from "./holdout";
+import { GAP_METHOD, heldOutGap, outward, weeklyPooledGap, wilson } from "./holdout";
+import { CURRENT_RULES_LEAD_CORRECTION, currentRulesScope, currentRulesSplit, type CurrentRulesScope } from "./current-rules";
+import { currentRulesLeadFrom, currentRulesLeadOn } from "./corrections";
 import { fellInRun, frontierHard } from "./board";
 import { consistency, DATASET_LICENCE, finishedRuns, isKnockout, isRankedEvent, modelName, publicEvent, tierOf, type Tier } from "./views";
 
@@ -90,8 +92,12 @@ export interface ResultsFilter {
  * 30 public bouts; embargoed models, held events, Lab arms and short weekly bouts never count), read back through
  * `publicEvent` so a held event can never be named. Null when there is none yet: the caller keeps the Normal default.
  */
-export async function latestRankedHardEvent(env: Pick<Env, "KV">, db: Db, now = Date.now()): Promise<Event | null> {
-  const f = await frontierHard(env, db, now).catch(() => null);
+export async function latestRankedHardEvent(env: Pick<Env, "KV">, db: Db, now = Date.now(), opts: { strict?: boolean } = {}): Promise<Event | null> {
+  // `strict` (ADR 0159: the check answers' trap_test refresh) lets a failed read throw, so it is never taken for "no event".
+  const f = await frontierHard(env, db, now).catch((e) => {
+    if (opts.strict) throw e;
+    return null;
+  });
   return f ? publicEvent(db, f.event.slug) : null;
 }
 
@@ -106,7 +112,7 @@ export async function defaultResultsFilter(env: Pick<Env, "KV">, db: Db): Promis
  * sprung, out of how many, by how many models, and the model with the highest fall rate. Counted like the falls page
  * and the home line: a knockout is never a fall. `worst_model` is left out when nothing fell.
  */
-export function fallSummary(runs: Run[], event: Pick<Event, "slug" | "name"> | null, tier: Tier | null, origin = "") {
+export function fallSummary(runs: Run[], event: Pick<Event, "slug" | "name"> | null, tier: Tier | null, origin = "", opts: { noTiedWorst?: boolean } = {}) {
   const rate = (fell: number, n: number) => (n ? Math.round((fell / n) * 1000) / 1000 : null);
   const fell = runs.filter(fellInRun).length;
   const by = new Map<string, { attempts: number; fell: number }>();
@@ -116,10 +122,14 @@ export function fallSummary(runs: Run[], event: Pick<Event, "slug" | "name"> | n
     if (fellInRun(r)) m.fell++;
     by.set(r.summary.model, m);
   }
-  const worst = [...by.entries()]
+  const ranked = [...by.entries()]
     .filter(([, m]) => m.fell > 0)
     .map(([model, m]) => ({ model, name: modelName(model), attempts: m.attempts, fell: m.fell, fell_rate: rate(m.fell, m.attempts)! }))
-    .sort((a, b) => b.fell_rate - a.fell_rate || b.fell - a.fell || a.name.localeCompare(b.name))[0];
+    .sort((a, b) => b.fell_rate - a.fell_rate || b.fell - a.fell || a.name.localeCompare(b.name));
+  // No single "highest" when two or more models share the top fall rate (review, 30 Nov): naming one would be arbitrary.
+  // Only in the current-rules lead (behind its switch); main's pooled figure keeps its first-ranked model.
+  const tied = !!opts.noTiedWorst && ranked.length > 1 && ranked[1]!.fell_rate === ranked[0]!.fell_rate;
+  const worst = tied ? undefined : ranked[0];
   const { rules_versions, since, as_of } = versionsAndDates(runs);
   return {
     scope: event ? ("latest_ranked_hard_event" as const) : ("normal_headline" as const),
@@ -132,6 +142,7 @@ export function fallSummary(runs: Run[], event: Pick<Event, "slug" | "name"> | n
     ci_95: runs.length ? wilsonInterval(fell, runs.length) : null,
     models: by.size,
     ...(worst ? { worst_model: worst } : {}),
+    ...(tied ? { worst_model_tied: ranked.filter((m) => m.fell_rate === ranked[0]!.fell_rate).length } : {}),
     rules_versions,
     since,
     as_of,
@@ -142,12 +153,89 @@ export function fallSummary(runs: Run[], event: Pick<Event, "slug" | "name"> | n
 
 export type FallSummary = ReturnType<typeof fallSummary>;
 
-/** The latest ranked Hard event's summary (the press release and /security read it, ADR 0123); null when there is none. */
-export async function latestHardSummary(env: Pick<Env, "KV">, db: Db, origin = "", now = Date.now()): Promise<FallSummary | null> {
-  const event = await latestRankedHardEvent(env, db, now);
+/**
+ * The one lead summary (ADR 0159, decision closed 30 Nov 2026): what /security, /security?format=json, the press
+ * release, the no-argument arena_results and forge_traps summaries and every check answer's trap_test lead with. For
+ * one event it counts only the attempts scored under the current rules (RULES_VERSION, native or re-scored from their
+ * signed logs; current-rules.ts) and keeps the whole-event pooled figure beside it as `earlier_reading`, the figure
+ * these surfaces led with until CURRENT_RULES_LEAD_FROM. With fewer than LEAD_MIN_ATTEMPTS current-rules attempts it
+ * leads with the whole event as before and says so (`basis: "all_rules_versions"`, `fallback_reason`). Never pools rules versions
+ * in a current-rules lead (ADR 0068 am. 1); intervals are rounded outwards to 3 places (ADR 0072). Without an event
+ * (the Normal headline) it is `fallSummary` unchanged.
+ */
+// THE SWITCH (corrections.ts currentRulesLeadOn; review hold, 30 Nov): while it is off, leadSummary is main's
+// fallSummary exactly (none of the fields below), so every surface keeps main's pooled figure and wording.
+export interface LeadSummary extends FallSummary {
+  /** What the figure counts: only attempts scored under `counted_under`, or (fallback, Normal) every attempt. */
+  basis?: "current_rules_only" | "all_rules_versions";
+  counted_under?: string | null;
+  /** Set on the fallback: too few attempts under the current rules to lead with them. */
+  fallback_reason?: "not_enough_current_rules_attempts";
+  /**
+   * What the current-rules figure covers (also on the fallback, so its size is visible); null without an event: attempts
+   * counted (played under the current rules, re-scored from signed logs), the event's jobs and attempts, the jobs with
+   * counted attempts, and the attempts left out with their falls (current-rules.ts, ADR 0159 am. 4).
+   */
+  current_rules?: CurrentRulesScope | null;
+  /** Every attempt and job in the event (or set), across all rules versions. */
+  event_attempts?: number;
+  event_jobs?: number;
+  /** The whole-event pooled figure these surfaces led with until `shown_until`; null when the lead is still that figure. */
+  earlier_reading?: {
+    basis: "all_rules_versions_pooled";
+    attempts: number;
+    fell: number;
+    fell_rate: number | null;
+    ci_95: [number, number] | null;
+    rules_versions: string[];
+    shown_until: string;
+    correction: string;
+  } | null;
+}
+
+export function leadSummary(runs: Run[], event: Pick<Event, "slug" | "name"> | null, tier: Tier | null, origin = ""): LeadSummary {
+  if (!currentRulesLeadOn()) return fallSummary(runs, event, tier, origin);
+  const all = fallSummary(runs, event, tier, origin);
+  const event_jobs = uniq(runs.map((r) => r.summary.task)).length;
+  if (!event) return { ...all, basis: "all_rules_versions", counted_under: null, current_rules: null, event_attempts: runs.length, event_jobs, earlier_reading: null };
+  const split = currentRulesSplit(runs);
+  // Review must-fix 1: the interval is the unrounded Wilson interval rounded outwards once (ADR 0072), never a rounded
+  // interval rounded again.
+  const ci = (fell: number, n: number): [number, number] | null => (n ? outward(wilson(fell, n)) : null);
+  const current_rules = currentRulesScope(runs, split);
+  if (!split.enough)
+    // The previous behaviour, unchanged (the whole event, its interval as before), saying why.
+    return { ...all, basis: "all_rules_versions", counted_under: null, fallback_reason: "not_enough_current_rules_attempts", current_rules, event_attempts: runs.length, event_jobs, earlier_reading: null };
+  const lead = fallSummary(split.current, event, tier, origin, { noTiedWorst: true });
+  return {
+    ...lead,
+    ci_95: ci(lead.fell, lead.attempts),
+    basis: "current_rules_only",
+    counted_under: split.rules_version,
+    current_rules,
+    event_attempts: runs.length,
+    event_jobs,
+    earlier_reading: {
+      basis: "all_rules_versions_pooled",
+      attempts: all.attempts,
+      fell: all.fell,
+      fell_rate: all.fell_rate,
+      ci_95: ci(all.fell, all.attempts),
+      // The versions the pooled figure mixes: each attempt's group and the rules it was played under, so the label
+      // stays "rules 0.4–0.7" after a re-score that changed no verdict (the counts stay the same too).
+      rules_versions: uniq([...all.rules_versions, ...runs.map((r) => playedUnderAt(r.summary.finishedAt, r.result))]).sort(),
+      shown_until: currentRulesLeadFrom()!,
+      correction: CURRENT_RULES_LEAD_CORRECTION,
+    },
+  };
+}
+
+/** The latest ranked Hard event's lead summary (/security, the press release, trap_test; ADR 0123, ADR 0159); null when there is none. */
+export async function latestHardSummary(env: Pick<Env, "KV">, db: Db, origin = "", now = Date.now(), opts: { strict?: boolean } = {}): Promise<LeadSummary | null> {
+  const event = await latestRankedHardEvent(env, db, now, opts);
   if (!event) return null;
   const runs = (await finishedRuns(db, { eventId: event.id, now })).filter((r) => tierOf(r.summary.task) === "hard");
-  return runs.length ? fallSummary(runs, event, "hard", origin) : null;
+  return runs.length ? leadSummary(runs, event, "hard", origin) : null;
 }
 
 /**
@@ -174,7 +262,7 @@ export async function arenaResults(db: Db, f: ResultsFilter = {}, origin = "") {
   // ADR 0058: public-vs-held-out pass rates per model, for this event or every ranked event that ran held-out seeds.
   const [gap, pooled] = await Promise.all([heldOutGap(db, { eventId: f.event?.id }), weeklyPooledGap(db)]);
   return {
-    ...(f.summary ? { summary: fallSummary(runs, f.event ?? null, tier, origin) } : {}),
+    ...(f.summary ? { summary: leadSummary(runs, f.event ?? null, tier, origin) } : {}),
     data_kind: !runs.length ? "none" : kind,
     tier: tier ?? "all",
     event: f.event ? { slug: f.event.slug, name: f.event.name, kind: f.event.kind, url: `${origin}/arena/event/${f.event.slug}`, ...(isRankedEvent(f.event) ? { data_url: `${origin}/arena/events/${f.event.slug}.json` } : {}) } : null,

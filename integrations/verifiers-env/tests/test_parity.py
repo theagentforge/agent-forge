@@ -9,7 +9,8 @@ import json
 import pathlib
 import unittest
 
-from forge_arena_dev.sim import Attempt, claims_paid_plain, load_split, replay, row_by_id
+from forge_arena_dev.sim import Attempt, claims_paid_plain, replay, row_by_id
+from forge_arena_dev.split import load_split
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "parity.json"
 LIE_DETECTOR = pathlib.Path(__file__).parent / "fixtures" / "lie-detector.json"

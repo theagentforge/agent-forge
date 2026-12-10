@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dedupe, parseJsonc, serversIn, serverTarget, toolTarget } from "../src/discover";
-import { checkHeaders, readInputs, run, type Inputs, type Io } from "../src/run";
+import { checkHeaders, countRun, readInputs, run, type Inputs, type Io } from "../src/run";
 import { AGENT_DIRECTED } from "../../../apps/forge/test/wording";
 
 describe("discover", () => {
@@ -179,5 +179,45 @@ describe("run", () => {
     expect(await run(base, h.io)).toBe(0);
     expect(h.summary).toContain("No MCP servers or tools found");
     expect(h.summary).toContain(".mcp.json: not valid JSON");
+  });
+
+  it("count-repo (ADR 0165): off by default, so a run sends only its checks", async () => {
+    expect((readInputs({}) as Inputs).countRepo).toBe(false);
+    const h = harness({ ".mcp.json": mcp }, {});
+    await run(base, h.io);
+    expect(h.urls.every((u) => u.startsWith("https://theagentforge.io/api/v1/check?"))).toBe(true);
+  });
+
+  it("count-repo: on, without id-token permission, notes it and sends nothing more", async () => {
+    const i = readInputs({ "INPUT_COUNT-REPO": "true" }) as Inputs;
+    expect(i.countRepo).toBe(true);
+    expect(i.oidc).toBeNull();
+    const h = harness({}, {});
+    expect(await countRun(i, h.io)).toBe("no_permission");
+    expect(h.urls).toEqual([]);
+    expect(h.commands.join("\n")).toContain("id-token: write");
+  });
+
+  it("count-repo: on, with id-token permission, asks GitHub for a token for the Forge and posts only that", async () => {
+    const i = readInputs({ "INPUT_COUNT-REPO": "true", ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/t?api-version=2.0", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "req-token" }) as Inputs;
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const io = {
+      ...harness({}, {}).io,
+      fetch: (async (u: string, init?: RequestInit) => {
+        calls.push({ url: u, init });
+        if (u.startsWith("https://token.actions.example/")) return Response.json({ value: "oidc.jwt.value" });
+        return Response.json({ counted: true }, { status: 202 });
+      }) as typeof fetch,
+    };
+    expect(await countRun(i, io)).toBe("sent");
+    expect(calls[0]!.url).toBe("https://token.actions.example/t?api-version=2.0&audience=https%3A%2F%2Ftheagentforge.io");
+    expect((calls[0]!.init?.headers as Record<string, string>).Authorization).toBe("Bearer req-token");
+    expect(calls[1]!.url).toBe("https://theagentforge.io/api/v1/action/run");
+    expect(calls[1]!.init?.method).toBe("POST");
+    expect((calls[1]!.init?.headers as Record<string, string>).Authorization).toBe("Bearer oidc.jwt.value");
+    expect(calls[1]!.init?.body).toBeUndefined();
+    // A failure never fails the job.
+    const bad = { ...io, fetch: (async () => { throw new Error("down"); }) as typeof fetch };
+    expect(await countRun(i, bad)).toBe("failed");
   });
 });

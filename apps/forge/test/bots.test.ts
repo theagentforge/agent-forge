@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
-import { BROWSER_ANCHORS, impossibleBrowser, isLikelyBot, maxBrowserMajor } from "../src/services/bots";
+import { BROWSER_ANCHORS, impossibleBrowser, isLikelyBot, isLikelyBotV2, maxBrowserMajor } from "../src/services/bots";
 import { houseInstall } from "../src/services/install-ids";
 import { OPS_MODE_KEY, resetOpsModeCache } from "../src/services/ops-mode";
 import { recordCheck } from "../src/services/proof";
@@ -69,6 +69,9 @@ describe("isLikelyBot", () => {
     }
     expect(isLikelyBot({ headers: h({ "user-agent": "curl/8.7.1" }) }, "page", NOW)).toBe(true);
     expect(isLikelyBot({ headers: h({}) }, "page", NOW)).toBe(true);
+    // likely-bot/v2 (ADR 0124 am. 1) is the REST check's rule only: there an empty user agent is a likely bot.
+    expect(isLikelyBotV2({ headers: h({ "user-agent": "" }) }, NOW)).toBe(true);
+    expect(isLikelyBotV2({ headers: h({ "user-agent": "curl/8.7.1" }) }, NOW)).toBe(false);
   });
 
   it("uses Cloudflare's verdict when the request carries one", () => {

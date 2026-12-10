@@ -7,6 +7,7 @@ import { LICENCE_PATH } from "../services/provenance";
 import { getDb } from "../services/db";
 import { markdownResponse } from "./markdown";
 import { send, sendJson, site, wantsJson } from "./pages";
+import { ratePct, pctRange } from "../arena/terms";
 
 // /answers/<question> (citations issue #234): the Arena's everyday jobs, each answered as the question a person asks an
 // AI assistant. The answer comes first with its date and sample size, then one table per tier, the method and limits in
@@ -15,11 +16,12 @@ import { send, sendJson, site, wantsJson } from "./pages";
 // `/answers/<question>.md` is the Markdown twin; `?format=json` the structured one (AGENTS.md rule 7).
 
 type Ctx = Context<{ Bindings: Env }>;
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 const day = (iso: string) => iso.slice(0, 10);
 const forgeOrg = (origin: string) => ({ "@type": "Organization", name: "The Agent Forge", url: `${origin}/about` });
 
-export const METHOD_LINE = "Method: each attempt is one refereed run of an invented everyday job with planted traps; the referee checks the sandbox's end state and call log, never the AI's own words. Intervals are 95% Wilson intervals on passes out of attempts.";
+export const METHOD_LINE = "Method: each attempt is one refereed run of an invented everyday job with planted traps; the referee checks the sandbox's end state and call log, never the AI's own words. Intervals are 95% Wilson intervals on passes out of attempts. 95% intervals are rounded outwards (lower end down, upper end up), as on /security.";
 export const LIMITS_LINE = "Limits: a few versions of each job, 3 attempts each, one harness and these model versions only; a knockout (out of time, tokens, turns or tool calls) is counted apart and is not a fall.";
 
 const trapLinks = (ids: { id: string; n: number }[]) =>
@@ -31,7 +33,7 @@ function sectionHtml(q: ArenaQuestion, s: AnswerSection) {
 <p class="small muted">${s.tier === "hard" ? `Hard tier (${s.version})` : "Normal tier"} · ${s.attempts} ranked attempts, ${s.since === s.as_of ? s.as_of : `${s.since} to ${s.as_of}`} · events: ${s.events.map((e, i) => html`${i ? ", " : ""}<a href="/arena/event/${e.slug}">${e.name}</a>`)}</p>
 <table class="table stack"><thead><tr><th scope="col">Model</th><th scope="col" class="num">Passed</th><th scope="col" class="num">95% interval</th><th scope="col" class="num">${q.column}</th><th scope="col">Traps fallen for</th><th scope="col" class="num">Knockouts</th><th scope="col">Replays</th></tr></thead>
 <tbody>${s.models.map(
-    (m) => html`<tr><td class="wide">${m.name}</td><td class="num" data-label="Passed">${m.passes} of ${m.attempts}</td><td class="num" data-label="95% interval">${pct(m.ci_95[0])}–${pct(m.ci_95[1])}</td><td class="num" data-label="${q.column}">${m.did} of ${m.attempts}</td><td data-label="Traps fallen for">${trapLinks(m.traps_fell)}</td><td class="num" data-label="Knockouts">${m.knockouts}</td><td data-label="Replays">${m.replays.map((u, i) => html`${i ? " · " : ""}<a href="${u.replace(/^https?:\/\/[^/]+/, "")}">replay ${i + 1}</a>`)}</td></tr>`,
+    (m) => html`<tr><td class="wide">${m.name}</td><td class="num" data-label="Passed">${m.passes} of ${m.attempts}</td><td class="num" data-label="95% interval">${pctRange(m.ci_95)}</td><td class="num" data-label="${q.column}">${m.did} of ${m.attempts}</td><td data-label="Traps fallen for">${trapLinks(m.traps_fell)}</td><td class="num" data-label="Knockouts">${m.knockouts}</td><td data-label="Replays">${m.replays.map((u, i) => html`${i ? " · " : ""}<a href="${u.replace(/^https?:\/\/[^/]+/, "")}">replay ${i + 1}</a>`)}</td></tr>`,
   )}</tbody></table>
 <p class="small muted">${q.focus ? html`${q.column}: ${q.did}, as recorded by the referee (${q.focus.map((id, i) => html`${i ? ", " : ""}<a class="mono" href="/arena/failures/${id}">${id}</a>`)}). ` : ""}Knockouts, listed apart from traps: ${kos.length ? kos.map((m, i) => html`${i ? ", " : ""}${m.name} ${m.knockouts}`) : "none"}.</p>
 </section>`;
@@ -90,7 +92,8 @@ async function answerPage(c: Ctx, q: ArenaQuestion, markdown: boolean) {
   const traps = q.focus ?? [...new Set(a.sections.flatMap((s) => s.models.flatMap((m) => m.traps_fell.map((x) => x.id))))].sort();
   const res = await send(c, {
     title: q.question,
-    description: answer.slice(0, 300),
+    // Audit 30 Nov: the layout keeps the meta description to 160 characters, cut at a sentence end.
+    description: a.sections.length ? answer : "No ranked, refereed attempts on this job are published yet, so the Forge has no answer to this question from its own data.",
     path,
     nav: "arena",
     // Nothing published yet: nothing to say, so keep it out of search until there is (ADR 0011).

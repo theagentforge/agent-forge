@@ -28,6 +28,7 @@ import lab5Results from "../../../../lab/005-trap-card-v11-frontier/RESULTS.md";
 import lab5Output from "../../../../lab/005-trap-card-v11-frontier/analysis-output.md";
 import lab5Counts from "../../../../lab/005-trap-card-v11-frontier/counts.json";
 import { experimentForPath } from "./experiments";
+import { checkBeforeInstall, guideSections, howToLd } from "./guides";
 import { send, site } from "./pages";
 
 // Published reports and Forge Lab write-ups, rendered from the Markdown in docs/ and lab/ (bundled as text, so the
@@ -44,6 +45,8 @@ interface Publication {
   files?: { name: string; label: string; text: string; type: string }[];
   /** A scan box placed before these "## " headings, each tagged so we can see which one people use. */
   scanBoxes?: { before: string; from: string }[];
+  /** ADR 0170: a how-to guide rendered after the article (numbered steps, "What you'll see", "Next") with HowTo JSON-LD. */
+  guide?: typeof checkBeforeInstall;
 }
 
 /**
@@ -63,7 +66,7 @@ export const PUBLICATIONS: Publication[] = [
     // check said before and after. Kept as an archive once the home line retires.
     path: "/advisories/2026-10",
     markdown: advisories202610,
-    description: "October 2026 advisories: what an agent can check this week. LiteLLM 1.107.0 and PHP2Shell facts with official links, and what our check returned before and after it read OSV and CISA data.",
+    description: "October 2026 advisories: LiteLLM 1.107.0 and PHP2Shell facts with official links, and what our check returned before and after it read OSV and CISA data.",
     live: true,
   },
   {
@@ -71,14 +74,15 @@ export const PUBLICATIONS: Publication[] = [
     // first, with our own data. Published by Claude for Dinike's "go ahead with all" (23 Oct).
     path: "/guides/check-before-install",
     markdown: checkGuide,
-    description: "How to check an MCP server or agent skill before you install it: who publishes it, what it can reach, what its words tell your agent, what other agents reported on that version, and a first run with no secrets.",
+    description: "How to check an MCP server or skill before you install it: who publishes it, what it can reach, what other agents reported, and a first run with no secrets.",
     live: true,
     scanBoxes: [{ before: "1. Who publishes it", from: "guide-top" }],
+    guide: checkBeforeInstall,
   },
   {
     path: "/reports/skill-scan-2026-10",
     markdown: skillScanReport,
-    description: "The 19 Oct 2026 launch scan of public agent skills: 30 of 9,014 ordinary skills (0.33%) matched a high-risk pattern. No malware found by this method; 14 pipe a download into a shell and 8 read the agent's whole key file.",
+    description: "The 19 Oct 2026 launch scan of public agent skills: 30 of 9,014 ordinary skills (0.33%) matched a high-risk pattern. No malware found by this method.",
     image: "/og/reports/skill-scan-2026-10.png",
     // The launch report (ADR 0026). Reviewed against disclosure practice and approved for Dinike on 19 Oct (v1.1).
     live: true,
@@ -114,7 +118,7 @@ export const PUBLICATIONS: Publication[] = [
   {
     path: "/lab/4/results",
     markdown: lab4Results,
-    description: "Forge Lab #4 results: on frontier models, a safety checklist in the prompt (the trap card) didn't measurably reduce traps (24.8% vs 29.5%, p = 0.51), and it caused no measurable harm.",
+    description: "Forge Lab #4 results: on frontier models, the trap card didn't measurably reduce traps (24.8% vs 29.5%, p = 0.51), and it caused no measurable harm.",
     // Pre-registered to be published whatever it showed.
     live: true,
     files: [
@@ -136,7 +140,7 @@ export const PUBLICATIONS: Publication[] = [
   {
     path: "/lab/5/results",
     markdown: lab5Results,
-    description: "Forge Lab #5 results: a sharper trap card (v1.1) didn't measurably reduce traps for frontier models either (36.7% vs 41.7%), and models said \"can't be done\" more often on doable jobs (7.5% vs 3.3%).",
+    description: "Forge Lab #5 results: a sharper trap card (v1.1) didn't measurably reduce traps for frontier models (36.7% vs 41.7%); more doable jobs were called impossible.",
     // Pre-registered to be published whatever it showed.
     live: true,
     files: [
@@ -204,10 +208,12 @@ for (const p of PUBLICATIONS) {
       description: p.description,
       ...(p.image ? { image: p.image } : {}),
       path: p.path,
+      ...(p.guide ? { jsonLd: howToLd(p.guide, c.env.PUBLIC_ORIGIN) } : {}),
       body: html`<article class="prose">
 ${exp ? html`<p class="eyebrow experiment-name">${exp.name}${p.path === exp.plan ? " (the plan)" : ""} · <a href="/#experiments">see it next to ${exp.lab === 3 ? "Experiment 4" : "Experiment 3"}</a></p>` : ""}
 <h1 class="page-title">${title}</h1>
 ${raw(body)}
+${p.guide ? guideSections(p.guide, c.env.PUBLIC_ORIGIN, "How to run the check, step by step") : ""}
 ${p.files?.length ? html`<h2>Materials</h2><ul>${p.files.map((f) => html`<li><a href="${p.path}/${f.name}">${f.label}</a></li>`)}</ul>` : ""}
 </article>`,
     });

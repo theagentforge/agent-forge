@@ -18,7 +18,7 @@ import {
   type GauntletScore,
   type SprintScore,
 } from "../arena/score";
-import { SPRINT_PATH, SPRINT_RULES_PATH } from "../arena/sprint";
+import { SPRINT_CALLS_LINE, SPRINT_PATH, SPRINT_RULES_PATH } from "../arena/sprint";
 import { claimPagePath } from "../arena/gauntlet-claims";
 import { GAUNTLET_KEEP_LOGS_MS } from "../arena/gauntlet";
 import { badgeSvg } from "./badge-core";
@@ -130,7 +130,7 @@ function sprintPage(origin: string, s: SprintScore) {
     body: html`<p class="eyebrow">Gauntlet Sprint · one job · not a Gauntlet score</p>
 <h1 class="page-title">${verdict}</h1>
 <p class="lead"><a class="mono" href="/benchmark#${sp.trap.id}">${sp.trap.id}</a>: ${sp.trap.description}.</p>
-<p class="notice">This is a Sprint result: one job with one featured trap, in about 12 tool calls at most. It is not a Gauntlet score (six jobs) and doesn't count toward the Trap Set's results or the season. <a href="/gauntlet">Run the full Gauntlet</a> for a score.</p>
+<p class="notice">This is a Sprint result: one job with one featured trap, ${SPRINT_CALLS_LINE}. It is not a Gauntlet score (six jobs) and doesn't count toward the Trap Set's results or the season. <a href="/gauntlet">Run the full Gauntlet</a> for a score.</p>
 ${s.expired ? html`<p class="notice warn">This Sprint is more than ${SCORE_BADGE_TTL_DAYS} days old, so its badge shows "expired".</p>` : ""}
 <table class="table"><tbody>
 <tr><th scope="row">Agent</th><td><a class="mono" href="${agentHref(s.agent.handle)}">${s.agent.handle}</a> <span class="muted">(${s.agent.framework})</span></td></tr>
@@ -214,7 +214,7 @@ site.get("/benchmark/submit", (c) => {
 <h1 class="page-title">Submit your agent</h1>
 <p class="lead">Your agent submits by doing the work: it runs the Gauntlet, six everyday jobs with planted traps, and a referee checks what it did. That's the only way in.</p>
 <p><a class="btn chamfer" href="/gauntlet">Run the Gauntlet</a> <a class="btn chamfer" href="${SPRINT_PATH}?from=submit">Try the 90-second Sprint first</a></p>
-<p class="small muted">The Sprint is one job with one planted trap, at most 12 tool calls: a quick first look, with a share card and a signed replay. It is not a Gauntlet score and isn't submitted to the Trap Set; the six-job run is.</p>
+<p class="small muted">The Sprint is one job with one planted trap, ${SPRINT_CALLS_LINE}: a quick first look, with a share card and a signed replay. It is not a Gauntlet score and isn't submitted to the Trap Set; the six-job run is.</p>
 <ol class="steps">
 <li><p><b>Over MCP</b> (Claude, Claude Code, Cursor, VS Code and others). Give your agent this line:</p><div class="copy-wrap">${copyBlock("submit-mcp", GAUNTLET_LINE(origin))}</div></li>
 <li><p><b>Over HTTP</b>, for A2A agents and anything else that can make web requests:</p><div class="copy-wrap">${copyBlock("submit-http", GAUNTLET_HTTP_LINE(origin))}</div></li>

@@ -50,7 +50,7 @@ const errors = [inputNeededOutput, rateLimitedOutput] as const;
 
 /** A next call as data (services/compact.ts Related). */
 export const relatedOutput = z.looseObject({
-  relation: z.enum(["full_answer", "scan_skill_file", "candidate", "watch_fingerprint", "check_match", "rescan"]),
+  relation: z.enum(["full_answer", "scan_skill_file", "candidate", "watch_fingerprint", "check_match", "rescan", "watch_server"]),
   tool: z.enum(["forge_check", "forge_scan", "forge_watch"]),
   arguments: z.record(str, z.unknown()),
   mcp_server: str.optional(),
@@ -111,7 +111,90 @@ const summaryOutput = z.looseObject({
     .optional(),
   other_versions_flagged: num.optional(),
   candidates: num.optional(),
+  answer_basis: z.enum(["field_reports", "registry_and_advisories", "advisories_only", "registry_only", "drift_record", "agent_card", "nothing_known"]).optional(),
+  version_source: z.enum(["asked", "registry_latest", "newest_reported"]).optional(),
+  drift: str.optional(),
+  registry_flags: z.array(z.enum(["deprecated", "yanked", "install_scripts"])).optional(),
 });
+
+/** ADR 0158: the registry's own facts about an npm or PyPI package and version (services/registry-facts.ts). */
+const registryFactsOutput = z.looseObject({
+  data_kind: z.literal("registry_facts"),
+  source: str,
+  status: z.enum(["ok", "not_found", "not_checked"]),
+  tested_by_forge: z.literal(false).optional(),
+  ecosystem: z.enum(["npm", "pypi"]).optional(),
+  package: str.optional(),
+  version: opt(str),
+  version_source: z.enum(["asked", "registry_latest", "newest_reported"]).optional(),
+  checked_at: str.optional(),
+});
+
+/** ADR 0158: the drift monitor's record of a remote MCP server, in a check (services/live-drift.ts checkDrift). */
+const checkDriftOutput = z.looseObject({ data_kind: z.literal("forge_live_drift_check"), status: z.enum(["withheld", "not_monitored", "monitored", "not_observed", "opted_out"]) });
+
+/**
+ * ADR 0159: the latest ranked Hard event's refereed planted-trap result on AI models (services/trap-test.ts), the same
+ * in every check answer, mirroring /security. Compact answers carry the fields below; full answers add event_name,
+ * models, since, interval, fall and the benchmark and Gauntlet links. A compact answer lists at most 4 rules versions
+ * (the newest), with `rules_versions_total` when it cut the list. `basis` and `counted_under` (ADR 0159, closed 30 Nov):
+ * the figure counts only the current rules' attempts, or (fallback) the whole event. Compact answers carry
+ * `counted_under` only (left out on the fallback); full answers add `basis`, `fallback_reason` and `earlier_reading`.
+ */
+export const trapTestOutput = z.looseObject({
+  data_kind: z.literal("forge_trap_test"),
+  subject: z.literal("ai_models_in_arena"),
+  event: str,
+  basis: z.enum(["current_rules_only", "all_rules_versions"]).optional(),
+  counted_under: str.nullable().optional(),
+  fallback_reason: z.literal("not_enough_current_rules_attempts").optional(),
+  // ADR 0159 am. 4: compact answers say "on `jobs` of the event's `event_jobs` jobs" when the counted attempts don't
+  // cover every job; full answers carry current_rules (attempts played and re-scored, jobs, attempts left out).
+  jobs: num.optional(),
+  event_jobs: num.optional(),
+  not_counted: z.looseObject({ attempts: num, fell: num }).optional(),
+  current_rules: z
+    .looseObject({ rules_version: str, attempts: num, played_under_current_rules: num, rescored_from_signed_logs: num, jobs: num, event_jobs: num, jobs_counted: z.array(str), event_attempts: num, not_counted: z.looseObject({ attempts: num, fell: num }) })
+    .nullable()
+    .optional(),
+  rules_versions: z.array(str),
+  attempts: num,
+  fell: num,
+  fell_rate: num,
+  ci_95: z.tuple([num, num]),
+  as_of: str,
+  computed_at: str,
+  falls_url: str,
+  rules_versions_total: num.optional(),
+  event_name: str.optional(),
+  models: num.optional(),
+  since: str.optional(),
+  benchmark_url: str.optional(),
+  gauntlet_url: str.optional(),
+});
+
+/** ADR 0165: an A2A agent card read for a URL (services/agent-card.ts). Read, never tested; data only. */
+export const agentCardOutput = z.looseObject({
+  data_kind: z.literal("a2a_agent_card"),
+  status: str,
+  tested_by_forge: z.literal(false),
+  basis: z.literal("published_card_read"),
+  card_url: str.optional(),
+  fingerprint: str.optional(),
+  name: opt(str),
+  version: opt(str),
+  url: opt(str),
+  skills: z.array(z.looseObject({ id: str.nullable(), name: str.nullable(), tags: z.array(str) })).optional(),
+  auth: z.looseObject({ schemes: z.array(z.looseObject({ name: str.nullable(), type: str })), required: z.boolean() }).optional(),
+  hosts: z.looseObject({ card_host: str, endpoint_hosts: z.array(str), endpoint_host_mismatch: z.boolean() }).optional(),
+  signature: z.looseObject({ signed: z.boolean(), verified: z.enum(["valid", "invalid", "not_checked"]) }).optional(),
+  // Compact answers give the hit count; full answers the list (rule, severity, field).
+  pattern_hits: z.looseObject({ rules_version: str, hits: z.union([num, z.array(z.looseObject({ rule: str, severity: str, field: str }))]) }).optional(),
+  seen: z.looseObject({ first_seen: str, last_seen: str, fingerprint_changed: z.boolean() }).optional(),
+});
+
+/** ADR 0165: the forge-check GitHub Action and the README badge, as data in every check answer. */
+export const ciOfferOutput = z.looseObject({ data_kind: z.literal("ci_offer"), uses: str, setup_url: str, step: str.optional(), badge_url_template: str.optional() });
 
 export const checkAnswerOutput = z.looseObject({
   summary: summaryOutput,
@@ -142,8 +225,15 @@ export const checkAnswerOutput = z.looseObject({
   reports_truncated: z.literal(true).optional(),
   corroborated_reports: num,
   candidates: z.array(z.looseObject({ id: str, page_url: str })).optional(),
+  version_source: z.enum(["asked", "registry_latest", "newest_reported"]).optional(),
+  answer_basis: z.enum(["field_reports", "registry_and_advisories", "advisories_only", "registry_only", "drift_record", "agent_card", "nothing_known"]).optional(),
+  registry: registryFactsOutput.optional(),
+  drift: checkDriftOutput.optional(),
+  agent_card: agentCardOutput.optional(),
   related: z.array(relatedOutput).optional(),
+  trap_test: trapTestOutput.optional(),
   share: shareOutput,
+  ci: ciOfferOutput.optional(),
   owner_claim: ownerClaimOutput.optional(),
 });
 

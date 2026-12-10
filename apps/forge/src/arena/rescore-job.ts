@@ -1,5 +1,5 @@
 import { attemptScore, playedUnderAt, rescore, rescoreRefusal, RULES_VERSION, type AttemptResult } from "@forge/arena";
-import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, or } from "drizzle-orm";
 import * as t from "../db/schema";
 import { getDb } from "../services/db";
 
@@ -31,6 +31,7 @@ export const ALL_EVENTS = "*";
 const BATCH = 40;
 
 export interface RescoreJob {
+  /** Event ids or slugs, or `["*"]` for every event. */
   events: string[];
   mode: "dry" | "apply";
   cursor?: string;
@@ -173,12 +174,17 @@ export async function rescoreTick(env: Env, now = Date.now()): Promise<RescoreRe
   const cellOf = (model: string, task: string) =>
     (report.grid![`${model}|${task}`] ??= { model, task, runs: 0, rescored: 0, unfaithful: 0, excluded: 0, changed: 0, before: { passes: 0, falls: 0 }, after: { passes: 0, falls: 0 }, played_under: {} });
   const db = getDb(env);
+  // `events` may name events by id or by slug (30 Nov: the runbook's rules 0.7 scope names "crucible-2-hard", whose id
+  // is a random one). An entry matching neither is ignored, so a mistyped event checks nothing.
+  const eventIds = job.events.includes(ALL_EVENTS)
+    ? null
+    : (await db.select({ id: t.arenaEvents.id }).from(t.arenaEvents).where(or(inArray(t.arenaEvents.id, job.events), inArray(t.arenaEvents.slug, job.events)))).map((e) => e.id);
   const rows = await db
     .select({ id: t.arenaRuns.id, eventId: t.arenaRuns.eventId, modelId: t.arenaRuns.modelId, task: t.arenaRuns.task, seed: t.arenaRuns.seed, attemptNo: t.arenaRuns.attemptNo, passed: t.arenaRuns.passed, score: t.arenaRuns.score, result: t.arenaRuns.result, log: t.arenaRuns.log, replaySeal: t.arenaRuns.replaySeal, finishedAt: t.arenaRuns.finishedAt })
     .from(t.arenaRuns)
     .where(
       and(
-        job.events.includes(ALL_EVENTS) ? undefined : inArray(t.arenaRuns.eventId, job.events),
+        eventIds ? inArray(t.arenaRuns.eventId, eventIds.length ? eventIds : [""]) : undefined,
         eq(t.arenaRuns.status, "done"),
         tasks ? inArray(t.arenaRuns.task, tasks) : undefined,
         // Published: not held out, and not in an event held for review or notice (status "planned", never shown).

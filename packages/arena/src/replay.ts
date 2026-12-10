@@ -76,8 +76,8 @@ export interface ReplaySeal {
   key_id: string;
   /** The site that signed it (its key set is at origin + KEYS_PATH), or FIXTURE_ORIGIN for the test fixture. */
   origin: string;
-  kind: "arena" | "gauntlet" | "fixture";
-  /** Arena: the run id. Gauntlet: "<gauntlet id>/<job number>". */
+  kind: "arena" | "gauntlet" | "fixture" | "play";
+  /** Arena: the run id. Gauntlet: "<gauntlet id>/<job number>". Play (Trap the agent, ADR 0166): "play/<play id>". */
   run_id: string;
   task: string;
   seed: number;

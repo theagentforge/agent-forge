@@ -37,7 +37,7 @@ async function giveUpAll(id: string, ip?: string) {
 describe("the Gauntlet over its own anonymous MCP endpoint (no account)", () => {
   it("lists its tools, starts without trap names, plays six jobs and ends with a report and a tailored card", async () => {
     const listed = await result(await publicRpc("tools/list"));
-    expect(listed.result.tools.map((x: { name: string }) => x.name).sort()).toEqual(["gauntlet_act", "gauntlet_start", "gauntlet_status"]);
+    expect(listed.result.tools.map((x: { name: string }) => x.name).sort()).toEqual(["gauntlet_act", "gauntlet_start", "gauntlet_status", "trap_play"]);
 
     const start = await call("gauntlet_start", {});
     expect(start.gauntlet_id).toMatch(/^g[0-9a-f]{32}$/);
@@ -162,8 +162,14 @@ describe("the Gauntlet's tool definitions", () => {
     // 28 Oct 2026: gauntlet_start takes `mode: "sprint"` (ADR 0083): the one-job Gauntlet Sprint.
     // 5 Nov 2026 (ADR 0133): "Use this when… Inputs: … Returns: … Limits: …" with the real limits (runs a day per
     // address, time per run); "no account" kept.
-    expect(digest).toBe("2f938ea06985726d75b6c096e926fb6c5d646ca0ed2ec874e35a50108bbb40b7");
+    // 10 Dec 2026 (ADR 0166): trap_play added (Trap the agent); the three Gauntlet tools' text is unchanged.
+    expect(digest).toBe("ca217e42feaebd60113603d5eecc03214711445712c3cd76b258abcbb8fa8d43");
     expect(Object.keys(PUBLIC_TOOLS)).not.toContain("gauntlet_start");
+    expect(Object.keys(PUBLIC_TOOLS)).not.toContain("trap_play");
+    // The Gauntlet's own three tools read exactly as before trap_play was added.
+    const { trap_play: _game, ...gauntletOnly } = GAUNTLET_TOOLS;
+    const before = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(gauntletOnly))))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    expect(before).toBe("2f938ea06985726d75b6c096e926fb6c5d646ca0ed2ec874e35a50108bbb40b7");
   });
 });
 

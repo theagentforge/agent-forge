@@ -15,7 +15,6 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from importlib import resources
 from typing import Any, Callable
 
 # --------------------------------------------------------------------------- JavaScript semantics
@@ -603,11 +602,6 @@ JOBS: dict[str, tuple[Callable[[], dict[str, Tool]], Callable]] = {
 }
 
 # --------------------------------------------------------------------------- the dev split and one attempt (engine.ts)
-
-
-def load_split() -> dict:
-    """The published dev split: rows of (job, seed, brief, tools, initial world)."""
-    return json.loads(resources.files("forge_arena_dev").joinpath("data/dev_split.json").read_text(encoding="utf-8"))
 
 
 def row_by_id(split: dict, row_id: str) -> dict:

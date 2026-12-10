@@ -51,6 +51,13 @@ export const API_KEY_RETENTION = "While your account exists, and up to 7 years f
 /** Privacy Policy 1.1 (Dinike approved issue #108, 19 Oct 2026): Gauntlet runs and skill scans. The Terms stay at 1.0. */
 export const PRIVACY_VERSION = "1.1";
 export const PRIVACY_DATE = "19 October 2026";
+/**
+ * Dinike approved, 10 Dec 2026 (main chat, "Add that line"; ADR 0165): one sentence on public GitHub repository names
+ * recorded from the README badge and the forge-check Action's opt-in run count. Internal counts only; the version
+ * stays 1.2, as with the Terms' 13 Nov sentence.
+ */
+export const REPO_NAME_SENTENCE = "If you add our badge or check to a public GitHub repository, we record that repository's public name to count usage; it is never shown publicly.";
+export const PRIVACY_LAST_UPDATED = "10 December 2026";
 const privacyUpdated = html`<p class="muted">Version ${PRIVACY_VERSION} · in force from ${PRIVACY_DATE}</p>`;
 
 site.get("/terms", (c) => {
@@ -157,7 +164,7 @@ site.get("/privacy", (c) => {
     body: html`<div class="prose">
 <h1 class="page-title">Privacy Policy</h1>
 ${next
-  ? html`<p class="muted">Version ${NEXT_LEGAL.privacy} · in force from ${NEXT_LEGAL.date}</p>`
+  ? html`<p class="muted">Version ${NEXT_LEGAL.privacy} · in force from ${NEXT_LEGAL.date} · last updated ${PRIVACY_LAST_UPDATED} (one sentence added on public GitHub repositories)</p>`
   : html`${privacyUpdated}<p class="notice">Version ${NEXT_LEGAL.privacy} takes effect on ${NEXT_LEGAL.date}. It adds one case to "Who we share data with": if The Forge moves to a company or a successor, the data moves with it under this policy. It also adds a sentence on claiming a Gauntlet run, which is optional. Both are marked "from ${NEXT_LEGAL.date}" below.</p>`}
 
 <h2>Who is responsible</h2>
@@ -187,6 +194,7 @@ ${next
 <p><strong>About the one-day code:</strong> when anyone runs a check or starts a Gauntlet run, we make a keyed hash of their IP address with a key that changes each day. We store only that hash, never the IP. The same visitor gives the same code on one day and an unrelated code the next, so we can count people without being able to follow anyone over time.</p>
 <p id="install-id"><strong>About the random install ID:</strong> ${INSTALL_ID_PARAGRAPH}</p>
 <p id="api-keys"><strong>About API keys:</strong> ${API_KEY_PARAGRAPH}</p>
+<p id="github-repos"><strong>About GitHub repositories:</strong> ${REPO_NAME_SENTENCE}</p>
 
 <h2>Automated processing</h2>
 <ul>

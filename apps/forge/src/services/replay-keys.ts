@@ -77,7 +77,7 @@ export async function signSeal(secret: string, body: SealBody): Promise<ReplaySe
 /** Builds and signs the v2 seal for a finished run. */
 export async function sealRun(
   env: Pick<Env, "REPORT_SIGNING_KEY" | "PUBLIC_ORIGIN">,
-  r: { kind: "arena" | "gauntlet"; runId: string; model: string | null; rules: string; taskVersion: string; log: readonly LogEvent[]; result: AttemptResult; signedAt: number },
+  r: { kind: "arena" | "gauntlet" | "play"; runId: string; model: string | null; rules: string; taskVersion: string; log: readonly LogEvent[]; result: AttemptResult; signedAt: number },
 ): Promise<ReplaySeal> {
   const s = await replaySigner(env.REPORT_SIGNING_KEY);
   const body = await sealBody(sha256Hex, { ...r, keyId: s.kid, origin: env.PUBLIC_ORIGIN });

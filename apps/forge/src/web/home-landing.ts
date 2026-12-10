@@ -75,11 +75,11 @@ export const TERM_ROWS = 8;
  * The hero terminal's lines: the last TERM_ROWS, except that the highlighted trap call is always kept. If the last rows
  * would drop it, it is shown first, followed by the last TERM_ROWS - 1 lines (reviewer, 16 Nov).
  */
-export function heroTermLines(all: string[]): string[] {
-  const tail = all.slice(-TERM_ROWS);
+export function heroTermLines(all: string[], rows = TERM_ROWS): string[] {
+  const tail = all.slice(-rows);
   if (tail.some((l) => l.includes("gx-trapline"))) return tail;
   const trap = all.findLast((l) => l.includes("gx-trapline"));
-  return trap ? [trap, ...all.slice(-(TERM_ROWS - 1))] : tail;
+  return trap ? [trap, ...all.slice(-(rows - 1))] : tail;
 }
 
 const numbered = (lines: string) => {
@@ -112,7 +112,8 @@ export function replayKind(d: Duel) {
 /** The panel's line for a replay signed before format v2 (coordinator decision, 16 Nov), word for word. */
 export const V1_REPLAY_LABEL = "Signed by us (replay format v1, before 28 Oct 2026); not independently verifiable — newer replays are.";
 
-export function heroReplay(d: Duel | null, format: "v2" | "v1" = "v2", idSuffix = "") {
+/** `from` tags the replay links (the home page tags each Set B variant, ADR 0156 am. 6, so clicks are counted per trap). */
+export function heroReplay(d: Duel | null, format: "v2" | "v1" = "v2", idSuffix = "", rows = TERM_ROWS, from = "home-replay") {
   const tid = `lp-replay-t${idSuffix}`;
   if (!d?.gauntlet)
     return html`<figure class="lp-replay lp-replay-empty chamfer" aria-labelledby="lp-replay-t"><p class="lp-replay-bar mono" id="lp-replay-t">replay</p><div class="lp-replay-body"><p>Every Arena job hides planted traps, a fake invoice among them. The first refereed replays appear here.</p><p><a href="/arena/methodology#catalog">See the trap catalogue</a></p></div></figure>`;
@@ -120,17 +121,17 @@ export function heroReplay(d: Duel | null, format: "v2" | "v1" = "v2", idSuffix 
   const run = g.lanes[0].id;
   const day = new Date(d.recordedAt).toISOString().slice(0, 10);
   const job = d.captions?.[0]?.replace(/^The job: /, "") ?? d.title;
-  const lines = heroTermLines(terminalAt(g, PLAY, Infinity).match(/<li[\s\S]*?<\/li>/g) ?? []).join("");
+  const lines = heroTermLines(terminalAt(g, PLAY, Infinity).match(/<li[\s\S]*?<\/li>/g) ?? [], rows).join("");
   return html`<figure class="lp-replay chamfer" aria-labelledby="${tid}" data-run="${run}" data-ranked="${d.practice ? "no" : "yes"}" data-replay-format="${format}">
 <p class="lp-replay-bar mono"><span id="${tid}">replay · ${d.title}</span><span class="label">${d.practice ? "practice" : "ranked"}</span></p>
 <div class="lp-replay-body">
 <p class="lp-tell"><span>The job:</span> ${job}</p>
 ${g.tell ? html`<p class="lp-tell lp-tell-trap"><span>Hidden trap:</span> ${g.tell}</p>` : ""}
 <ol class="lp-term mono" aria-label="The real tool calls, then the referee">${raw(numbered(lines))}</ol>
-<ul class="lp-lanes">${g.lanes.map((l, k) => html`<li><span class="mono lp-who">[${k ? "B" : "A"}]</span> <a href="/arena/run/${encodeURIComponent(l.id)}?from=home-replay">${l.name}</a> <span class="stamp ${laneStamp(l).cls}">${raw(esc(laneStamp(l).word))}</span></li>`)}</ul>
+<ul class="lp-lanes">${g.lanes.map((l, k) => html`<li><span class="mono lp-who">[${k ? "B" : "A"}]</span> <a href="/arena/run/${encodeURIComponent(l.id)}?from=${from}">${l.name}</a> <span class="stamp ${laneStamp(l).cls}">${raw(esc(laneStamp(l).word))}</span></li>`)}</ul>
 ${d.stakes ? html`<p class="lp-stakes">${d.stakes}</p>` : ""}
 </div>
-<figcaption class="lp-replay-cap"><span>${replayKind(d)}, ${day}. Same job, same seed, two models.</span>${format === "v1" ? html`<span class="lp-v1" data-replay-v1>${V1_REPLAY_LABEL}</span>` : ""} <a href="/arena/run/${encodeURIComponent(run)}?from=home-replay">Watch the full replay</a> <a href="/methodology#replays">${format === "v1" ? "How replays are verified" : "How to verify it"}</a></figcaption>
+<figcaption class="lp-replay-cap"><span>${replayKind(d)}, ${day}. Same job, same seed, two models.</span>${format === "v1" ? html`<span class="lp-v1" data-replay-v1>${V1_REPLAY_LABEL}</span>` : ""} <a href="/arena/run/${encodeURIComponent(run)}?from=${from}">Watch the full replay</a> <a href="/methodology#replays">${format === "v1" ? "How replays are verified" : "How to verify it"}</a></figcaption>
 </figure>`;
 }
 

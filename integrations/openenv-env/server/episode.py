@@ -13,17 +13,17 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from forge_arena_dev import sim
+    from forge_arena_dev import sim, split
 except ImportError:  # a repo checkout: use the sibling Verifiers package's port rather than a second copy
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "verifiers-env"))
-    from forge_arena_dev import sim
+    from forge_arena_dev import sim, split
 
 SPLIT = "dev"
 """The only split: the public practice seeds. Held-out and Season seeds are never served (ADR 0057, 0063)."""
 
 
 def load_split() -> dict:
-    return sim.load_split()
+    return split.load_split()
 
 
 def task_specs(split_data: dict) -> list[dict[str, Any]]:

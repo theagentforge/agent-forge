@@ -9,6 +9,7 @@ import { send, site } from "./pages";
 import { agentBadgePath, agentClaimedRuns, AGENTS_PATH, HOUSE_NOTE, runScoreText, type RunEntry } from "./agent-index";
 import { reportPath } from "../arena/gauntlet";
 import { scorePath } from "../arena/score";
+import { ratePct } from "../arena/terms";
 
 // Verified score pages (ADR 0023 §6). Privacy: while a page is private, or the agent has no refereed bout, the page,
 // its JSON and its badge all answer 404 with the same body as an unknown handle, so they don't reveal that the agent
@@ -53,7 +54,8 @@ export function scorecardBadge(s: ScorecardSummary): Badge {
   return { label: "Forge Arena", message: `caught ${s.traps_caught}/${s.traps_total} traps`, color: share >= 0.9 ? "#2e9e6b" : share >= 0.6 ? "#c27c0e" : "#c43c35" };
 }
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 
 site.get(`/arena/agent/:file{${HANDLE}\\.json}`, async (c) => {
   const stop = await limited(c);

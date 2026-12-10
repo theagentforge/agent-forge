@@ -2,7 +2,7 @@ import { and, count, countDistinct, eq, gte, inArray, isNull, like, lt, lte, ne,
 import * as t from "../db/schema";
 import { agentFunnel, outsidePeople } from "./agent-funnel";
 import { FRONTIER_PUBLIC_TASKS, LATER_HARD3_TASKS, HARD3_TASKS, HARD_TASKS, PRIVATE_FAMILIES, PRIVATE_TASK_IDS, TASKS } from "@forge/arena";
-import { BOT_EXCLUDED, BOT_RULE } from "./bots";
+import { anomaliesBetween, BOT_EXCLUDED, BOT_RULE, DUAL_COUNT_DAYS, V1_ONLY_KIND } from "./bots";
 import { getDb } from "./db";
 import { ownerFunnel } from "./owner-funnel";
 import { ownerActivity, ownersBySource } from "./owners";
@@ -68,6 +68,33 @@ export async function botFilterNotes(env: Env, now: number): Promise<Record<stri
   );
 }
 
+/**
+ * ADR 0124 am. 1 (BOT_RULE.change_rule): the 28 days from likely-bot/v2's first day in this environment (the first row
+ * of its counter), during which the filtered agent KPIs are also shown under v1. `on` is false before v2's first row
+ * and after the 28 days.
+ */
+export async function dualCountWindow(env: Env, now: number) {
+  const [row] = await getDb(env)
+    .select({ day: sql<string | null>`min(${t.usageDaily.day})` })
+    .from(t.usageDaily)
+    .where(eq(t.usageDaily.key, BOT_EXCLUDED.api_check_v2_empty_ua));
+  const since = row?.day ?? null;
+  const until = since ? day(Date.parse(`${since}T00:00:00Z`) + (DUAL_COUNT_DAYS - 1) * DAY) : null;
+  const asOf = day(now - DAY);
+  const on = !!since && !!until && asOf >= since && asOf <= until;
+  return { since, until, on, current: BOT_RULE.version, previous: BOT_RULE.previous[0]?.version ?? null };
+}
+
+export interface RuleComparison {
+  /** The rule the KPI's value is counted under (likely-bot/v2). */
+  current: { rule: string; value: number };
+  /** The same KPI under the old rule (likely-bot/v1): the REST checks only v2 leaves out counted back in. */
+  previous: { rule: string | null; value: number; daily?: { day: string; agents: number }[] };
+  /** First day v2 counted here, and the last day of the 28-day dual count. */
+  since: string;
+  until: string;
+}
+
 /** Third-party listings (KPI 8). Statuses change as reviews land; review-watch keeps them current. */
 export const DISTRIBUTION: { name: string; url: string; status: "live" | "pending" | "rejected" | "blocked" }[] = [
   { name: "Claude Code plugin (our marketplace)", url: "https://theagentforge.io/marketplace.json", status: "live" },
@@ -114,15 +141,19 @@ function status(value: number | null, first: number | null, second: number | nul
 
 const kpi = (k: Omit<Kpi, "status">, lowerIsBetter = false): Kpi => ({ ...k, status: status(k.value, k.first, k.second, lowerIsBetter) });
 
-/** Distinct agent sources per UTC day for the `days` full days before `now`'s day, oldest first. */
-export async function agentDaysSeries(env: Env, now = Date.now(), days = 14) {
+/**
+ * Distinct agent sources per UTC day for the `days` full days before `now`'s day, oldest first. `rule` "v1" also counts
+ * the REST checks only likely-bot/v2 leaves out (kind V1_ONLY_KIND): the old rule's reading (ADR 0124 am. 1).
+ */
+export async function agentDaysSeries(env: Env, now = Date.now(), days = 14, rule: "current" | "v1" = "current") {
   const db = getDb(env);
   const first = day(now - days * DAY);
   const last = day(now - DAY);
+  const kinds: (typeof t.checkSources.$inferSelect)["kind"][] = rule === "v1" ? [...AGENT_KINDS, V1_ONLY_KIND] : [...AGENT_KINDS];
   const rows = await db
     .select({ day: t.checkSources.day, n: countDistinct(t.checkSources.source) })
     .from(t.checkSources)
-    .where(and(gte(t.checkSources.day, first), lte(t.checkSources.day, last), eq(t.checkSources.isHouse, false), inArray(t.checkSources.kind, [...AGENT_KINDS])))
+    .where(and(gte(t.checkSources.day, first), lte(t.checkSources.day, last), eq(t.checkSources.isHouse, false), inArray(t.checkSources.kind, kinds)))
     .groupBy(t.checkSources.day);
   return Array.from({ length: days }, (_, i) => {
     const d = day(now - (days - i) * DAY);
@@ -221,6 +252,21 @@ export async function growthKpis(env: Env, now = Date.now()): Promise<{ as_of: s
   const byKind = Object.fromEntries((["api", "plugin", "cli", "ci"] as const).map((k) => [k, Number(checkerKinds.find((r) => r.kind === k)?.n ?? 0)])) as Record<"api" | "plugin" | "cli" | "ci", number>;
   const apiChecks = { n: byKind.api + byKind.plugin + byKind.cli + byKind.ci };
 
+  // ADR 0124 am. 1: for 28 days from likely-bot/v2's first day, the north star and the checks KPI under v1 as well.
+  const dual = await dualCountWindow(env, now);
+  let northV1: RuleComparison | undefined, checksV1: RuleComparison | undefined;
+  if (dual.on) {
+    const v1Series = await agentDaysSeries(env, now, 14, "v1");
+    // Under v1 a marker row would have been an "api" row: one per (day, source), so a source seen both ways counts once.
+    const [v1Api] = await db.all<{ n: number }>(sql`
+      SELECT count(*) AS n FROM (SELECT DISTINCT day, source FROM check_sources
+        WHERE day >= ${day(now - 7 * DAY)} AND day <= ${day(now - DAY)} AND is_house = 0 AND kind IN ('api', ${V1_ONLY_KIND}))`);
+    const window = { since: dual.since!, until: dual.until! };
+    northV1 = { current: { rule: dual.current, value: agentDays }, previous: { rule: dual.previous, value: v1Series.slice(-7).reduce((a, d) => a + d.agents, 0), daily: v1Series }, ...window };
+    const v1Checkers = Number(v1Api?.n ?? 0) + byKind.plugin + byKind.cli + byKind.ci;
+    checksV1 = { current: { rule: dual.current, value: checksScans + apiChecks.n }, previous: { rule: dual.previous, value: checksScans + v1Checkers }, ...window };
+  }
+
   const [reports7] = await db
     .select({ n: count(), owners: countDistinct(t.reports.humanId) })
     .from(t.reports)
@@ -310,6 +356,10 @@ export async function growthKpis(env: Env, now = Date.now()): Promise<{ as_of: s
         previous_7_days: prevAgentDays,
         change_pct: prevAgentDays ? Math.round(((agentDays - prevAgentDays) / prevAgentDays) * 1000) / 10 : null,
         daily: series,
+        /** Dated notes on days in `daily` known to hold something odd (services/bots.ts KNOWN_ANOMALIES); history unchanged. */
+        known_anomalies: anomaliesBetween(series[0]!.day, series.at(-1)!.day),
+        /** ADR 0124 am. 1: the same KPI under the old bot rule, for 28 days from the change (absent otherwise). */
+        ...(northV1 ? { rule_comparison: northV1 } : {}),
         /** Requests by our own probes in the funnel's window, by component (K7): left out of every number above. */
         internal_left_out: funnel.detail.internal_by_component,
       },
@@ -349,7 +399,7 @@ export async function growthKpis(env: Env, now = Date.now()): Promise<{ as_of: s
       first: 5000,
       second: 50000,
       definition: "forge_check, forge_scan and forge_watch calls over MCP, API scans, and distinct API/plugin/CLI/CI checkers per day, in the last 7 full days. Most checkers are plain REST callers (kind api: scripts, curl, other tools), which are not install checks; only the plugin, CLI and CI kinds are install-time clients (the install table counts those per client).",
-      detail: { mcp_and_api_calls: checksScans, api_plugin_cli_ci_checkers: apiChecks.n, checkers_by_kind: byKind },
+      detail: { mcp_and_api_calls: checksScans, api_plugin_cli_ci_checkers: apiChecks.n, checkers_by_kind: byKind, ...(checksV1 ? { rule_comparison: checksV1 } : {}) },
     }),
     kpi({
       id: "contributions",

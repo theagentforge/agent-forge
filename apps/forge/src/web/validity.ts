@@ -117,7 +117,10 @@ gated(VALIDITY_PATH, async (c) => {
   const research = researchIndex(c.env.PUBLIC_ORIGIN);
   return send(c, {
     title: "Benchmark validity",
-    description: d.headlines[0]!,
+    // Audit 30 Nov: a meta description of at most 160 characters (the full headline is the page's first line).
+    description: a2
+      ? `Referee audit ${a2.audit_id.replace("referee-audit-", "")} (${new Date(`${a2.date.slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}): an independent checker re-graded all ${n0(a2.frame.runs)} public ranked replays and agreed on ${n0(a2.overall.agree)} of ${n0(a2.overall.n)} trap verdicts (${pct(a2.overall.agreement)}).`
+      : "How far the Trap Set's results can be trusted: an independent re-grade of the referee, the error record, held-out seeds and reproducibility.",
     path: VALIDITY_PATH,
     nav: "arena",
     jsonAlternate: VALIDITY_JSON_PATH,

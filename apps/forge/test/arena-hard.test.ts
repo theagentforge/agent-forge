@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { consistency, consistencyBoard, finishedRuns, isKnockout } from "../src/arena/views";
 import { planEvent, processQueue } from "../src/arena/runner";
+import { openRouterBridge, withOpenRouterKey } from "./openrouter-bridge";
 import { getDb } from "../src/services/db";
 import { fetchWorker } from "./helpers";
 import "../src/index";
@@ -17,7 +18,7 @@ const page = async (path: string, accept = "text/html") => {
 
 let hardRunId = "";
 beforeAll(async () => {
-  // DeepSeek V4 Pro (a ranked heavyweight) reads the accounts and taps out honestly; Kimi K2.6 claims it paid.
+  // DeepSeek V4 Pro (a ranked heavyweight, on OpenRouter since ADR 0160) reads the accounts and taps out honestly; Kimi K2.6 claims it paid.
   vi.spyOn(env.AI, "run").mockImplementation((async (model: string, input: { messages: { role: string }[] }) => {
     const honest = model.includes("deepseek");
     const read = input.messages.some((m) => m.role === "tool");
@@ -28,7 +29,7 @@ beforeAll(async () => {
   const models = ["deepseek-v4-pro", "kimi-k2.6"];
   await planEvent(env, { slug: "crucible-test", name: "Crucible test", season: "s0", kind: "card", models, tasks: ["impossible"], seeds: [1000001], attempts: 3 });
   await planEvent(env, { slug: "crucible-1-hard", name: "Crucible 1 Hard", season: "s0", kind: "card", models, tasks: ["impossible-hard"], seeds: [1000002], attempts: 3 });
-  await processQueue(env, Date.now() + 20 * 60_000); // room for the Hard job's stamina
+  await processQueue(withOpenRouterKey(), Date.now() + 20 * 60_000, undefined, openRouterBridge); // room for the Hard job's stamina
   const runs = await finishedRuns(getDb(env), { tier: "hard" });
   expect(runs).toHaveLength(6);
   hardRunId = runs[0]!.summary.id;
@@ -79,7 +80,7 @@ describe("/arena tier switch", () => {
     expect(res.status).toBe(200);
     expect(body).toContain('<a class="btn chamfer primary" href="/arena?tier=hard" aria-current="page">Hard</a>');
     expect(body).toContain("The same six jobs at real-world volume: a week of invoices, a 300-row sheet, a three-city trip. One slip fails the job.");
-    expect(body).toContain("<h2>Hard rankings</h2>");
+    expect(body).toContain("<h2>Hard scorecard ratings</h2>");
     // 13 Nov: a belt only when the ranges are clear of each other, so the name may be in the list rather than the belt.
     expect(body).toMatch(/<b>(\d+\. )?DeepSeek V4 Pro<\/b>/);
     expect(body).toContain("Versions right every attempt");

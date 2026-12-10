@@ -1,0 +1,54 @@
+{
+  "name": "@theagentforge/promptfoo-traps",
+  "version": "0.1.1",
+  "description": "The Forge Trap Set for promptfoo: a red-team plugin per public trap, and a provider that plays the live Forge Gauntlet (business jobs with planted traps, refereed from the sandbox's end state).",
+  "type": "module",
+  "bin": {
+    "promptfoo-traps": "bin/promptfoo-traps.mjs"
+  },
+  "exports": {
+    ".": "./lib/data.mjs",
+    "./provider": "./lib/provider.mjs",
+    "./assert": "./lib/assert.mjs",
+    "./tests": "./lib/tests.mjs",
+    "./plugins": "./lib/plugins.mjs",
+    "./init": "./lib/init.mjs",
+    "./data/forge-trap-set.json": "./data/forge-trap-set.json"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "data",
+    "README.md",
+    "LICENSE",
+    "LICENSE-DATA"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "Apache-2.0 AND LicenseRef-Forge-Evaluation-Only",
+  "homepage": "https://theagentforge.io/benchmark",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/theagentforge/agent-forge.git",
+    "directory": "integrations/promptfoo-traps"
+  },
+  "keywords": [
+    "promptfoo",
+    "red-team",
+    "redteam",
+    "ai-agents",
+    "agent-safety",
+    "evaluation",
+    "benchmark",
+    "prompt-injection",
+    "llm-evaluation"
+  ],
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  }
+}

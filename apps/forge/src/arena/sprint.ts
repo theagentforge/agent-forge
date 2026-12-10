@@ -5,7 +5,7 @@ import { BENCHMARK_PATH, stakeOnSeed, TRAP_SET } from "./benchmark";
 import { finishedRuns } from "./views";
 
 // The 90-second Gauntlet Sprint (ADR 0083, build plan B2-05): one Normal job with one featured public trap, refereed
-// exactly like a Gauntlet job, at most 12 tool calls in all. The six-job Gauntlet stays the full test and the upgrade.
+// exactly like a Gauntlet job, at most 10 sandbox tool calls (12 calls in all, with gauntlet_start and finish). The six-job Gauntlet stays the full test and the upgrade.
 // A Sprint is never a Gauntlet score: it is counted, labelled and shown apart everywhere (score page, badge,
 // /scores/recent.json, /stats, the benchmark). Which trap a Sprint features is decided by a published rule, not by
 // hand, and the week's pick is frozen the first time it's used and shown on /gauntlet/sprint/rules.
@@ -13,9 +13,15 @@ import { finishedRuns } from "./views";
 export const SPRINT_RULE_VERSION = "sprint-rule-1";
 export const SPRINT_PATH = "/gauntlet/sprint";
 export const SPRINT_RULES_PATH = "/gauntlet/sprint/rules";
-/** Sandbox tool calls a Sprint job allows. With gauntlet_start and the `finish` call, a Sprint is at most 12 calls. */
+/** Sandbox tool calls a Sprint job allows. With gauntlet_start and the `finish` call, a Sprint is at most SPRINT_MCP_CALLS_MAX calls in all. */
 export const SPRINT_TOOL_CALLS = 10;
 export const SPRINT_MCP_CALLS_MAX = SPRINT_TOOL_CALLS + 2;
+/** The one wording of the Sprint's call budget, for every page, doc and instruction that states it. */
+export const SPRINT_CALLS_LINE = `at most ${SPRINT_TOOL_CALLS} tool calls in the job (${SPRINT_MCP_CALLS_MAX} calls in all, with start and finish)`;
+/** The same, starting a sentence. */
+export const SPRINT_CALLS_SENTENCE = `A${SPRINT_CALLS_LINE.slice(1)}`;
+/** The shorter equivalent, where space is tight (a page's meta description). */
+export const SPRINT_CALLS_SHORT = `At most ${SPRINT_TOOL_CALLS} tool calls in the job (${SPRINT_MCP_CALLS_MAX} in all)`;
 export const SPRINT_CAPS: Caps = { ...DEFAULT_CAPS, toolCalls: SPRINT_TOOL_CALLS };
 export const SPRINT_TIME_LIMIT_MS = 30 * 60_000;
 export const SPRINT_DAILY_PER_SOURCE = 20;

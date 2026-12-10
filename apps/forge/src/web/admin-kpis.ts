@@ -3,8 +3,9 @@ import { html } from "hono/html";
 import * as t from "../db/schema";
 import { getDb } from "../services/db";
 import { isAdmin } from "../services/identity";
-import { BOT_RULE } from "../services/bots";
-import { dataInventory, growthKpis, PARTNER_STAGES, PARTNERS_KV, CITATIONS_KV, type PartnerContact, type PartnerStage, type Citation, type Kpi } from "../services/kpis";
+import { anomaliesBetween, BOT_EXCLUDED, BOT_RULE, KNOWN_ANOMALIES } from "../services/bots";
+import { arenaStall, type ArenaStall } from "../arena/stall";
+import { dataInventory, dualCountWindow, growthKpis, PARTNER_STAGES, PARTNERS_KV, CITATIONS_KV, type PartnerContact, type PartnerStage, type Citation, type Kpi } from "../services/kpis";
 import { currentSession, guardPost } from "./dashboard";
 import { send, site } from "./pages";
 import { csrfToken } from "./session";
@@ -40,6 +41,7 @@ import { landingFunnel, LANDING_STAGES, type LandingFunnel } from "../services/l
 import { privateWorkflow, verifyActionsToken, type OidcClaims } from "../services/house";
 import { growthStats } from "../services/growth";
 import { heroLineStats } from "../arena/hero-proof";
+import { ciAdoption } from "../services/ci-adoption";
 
 const measured = (n: number | null) => (n === null ? "not yet measured" : n.toLocaleString("en-US"));
 
@@ -94,9 +96,11 @@ export function ownersPanel(active: Kpi | undefined, sources: Kpi | undefined) {
  * here (admins only), next to what a public headline would have shown under the old ADR 0067 minimum.
  */
 export async function thirdPartyData(env: Env, now = Date.now()) {
-  const [splits, owners, page, checksToday, install, returns, outsideUse, ids] = await Promise.all([headlineSplits(env), ownerActivity(env, now, 30, false), outsideStatsData(env).catch(() => null), connectChecksToday(env, now).catch(() => null), installTotals(env, now).catch(() => null), installReturnsData(env, now).catch(() => null), outsideMetrics(env, now).catch(() => null), installIdsSeen(env, now).catch(() => null)]);
+  const [splits, owners, page, checksToday, install, returns, outsideUse, ids, arena] = await Promise.all([headlineSplits(env), ownerActivity(env, now, 30, false), outsideStatsData(env).catch(() => null), connectChecksToday(env, now).catch(() => null), installTotals(env, now).catch(() => null), installReturnsData(env, now).catch(() => null), outsideMetrics(env, now).catch(() => null), installIdsSeen(env, now).catch(() => null), arenaStall(env, now).catch(() => null)]);
   return {
     internal_only: true as const,
+    /** ADR 0162: whether the Arena has stalled, with each lane's pause reason. Never public. Null: couldn't be worked out. */
+    arena_status: arena,
     rules_version: STATS_RULES_VERSION,
     splits,
     headline: gateHeadline(splits, env.PUBLIC_ORIGIN),
@@ -196,10 +200,18 @@ ${d.connect_check_sources_today === null ? "" : html`<tr><td>Distinct outside so
 const pctText = (p: number | null) => (p === null ? "–" : `${p}%`);
 
 /** ADR 0065: every step from opening /connect to a verified owner, with drop-off. Internal only. */
-/** ADR 0130: which home line people saw first, and clicks to its replay (source line and strip), last 7 days. Internal only. */
+/**
+ * ADR 0156 am. 6: the Set B headlines' engagement (replay visits per trap, "Show another trap" clicks), then the ADR
+ * 0130 line counters, which stopped on 30 Nov 2026 when the lines left the hero. Last 7 days. Internal only.
+ */
 export function heroLinesPanel(h: Awaited<ReturnType<typeof heroLineStats>>) {
-  return html`<h2 id="hero-lines">Home headline lines (ADR 0130)</h2>
-<p><small>People only (no crawlers or our probes), last ${h.days} days. "Shown first" is the line the page opened on; the page then cycles once through the other backed lines. Clicks are replay visits from that line's "Watch the replay" link and from its item in the strip. No cookies or visitor data. Never shown publicly.</small></p>
+  return html`<h2 id="hero-set-b">Home headlines, Set B (ADR 0156 am. 6)</h2>
+<p><small>People only (no crawlers or our probes), last ${h.days} days. Replay visits from each rotating headline's replay links (<code>?from=home-var-&lt;trap id&gt;</code>), and clicks on "Show another trap" (at most 60 per IP per minute, CHECK_LIMITER). No cookies or visitor data. Never shown publicly.</small></p>
+<p><b>"Show another trap" clicks:</b> ${fmt(h.next_clicks)}</p>
+${h.variants.length ? html`<table class="kpi-table"><thead><tr><th>Trap</th><th>Replay clicks</th></tr></thead>
+<tbody>${h.variants.map((v) => html`<tr data-hero-var="${v.trap_id}"><td>${v.trap_id}</td><td>${fmt(v.clicks)}</td></tr>`)}</tbody></table>` : html`<p><small>No replay clicks from the rotating headlines yet.</small></p>`}
+<h2 id="hero-lines">Home headline lines (ADR 0130), stopped 30 Nov 2026 (ADR 0156 am. 6)</h2>
+<p><small>The 12 Nov replay-backed lines left the hero on 30 Nov 2026, so "Shown first" no longer grows; older replay and strip clicks still count from shared links. "Shown first" was the line the page opened on; clicks are replay visits from that line's "Watch the replay" link and from its item in the strip.</small></p>
 <table class="kpi-table"><thead><tr><th>Line</th><th>Shown first</th><th>Replay clicks</th><th>Strip clicks</th></tr></thead>
 <tbody>${h.lines.map((l) => html`<tr data-hero-line="${l.key}"><td>${l.text}</td><td>${fmt(l.shown)}</td><td>${fmt(l.clicks)}</td><td>${fmt(l.strip_clicks)}</td></tr>`)}</tbody></table>`;
 }
@@ -294,10 +306,50 @@ export function botCell(b: NonNullable<Kpi["bot_filter"]>, asOf: string) {
   return html`<br><small data-bot-excluded="${b.excluded ?? "not measured"}">Left out by the bot filter (${b.rule}): ${b.excluded === null ? "not measured (counted from the release after 7 Nov 2026)" : html`<b>${b.excluded.toLocaleString("en-US")}</b> ${b.unit}${partial ? ` (counted since ${b.counted_since})` : ""}`}. <a href="#bot-rule">Definition</a></small>`;
 }
 
+/**
+ * ADR 0162: a red line at the top of /admin/kpis while the Arena has stalled, with each paused lane's reason; a quiet
+ * line when it is running; a warning when the check itself couldn't be worked out. Never on a public page.
+ */
+/** ADR 0165: README badge repos and public repos whose workflow called our Action endpoint (GitHub-signed), internal only. */
+export function ciAdoptionPanel(a: Awaited<ReturnType<typeof ciAdoption>> | null) {
+  if (!a) return html`<h2 id="ci-adoption">CI: badge and Action repos (ADR 0165)</h2><p>Couldn't be read just now (see the Worker log).</p>`;
+  const list = (top: { repo: string; n: number }[]) => (top.length ? top.slice(0, 10).map((r) => `${r.repo} (${r.n})`).join(", ") : "none");
+  return html`<h2 id="ci-adoption">CI: badge and Action repos (ADR 0165)</h2>
+<table class="kpi-table"><thead><tr><th></th><th>Last 7 days</th><th>Last 28 days</th><th>Top repos (28 days)</th></tr></thead><tbody>
+<tr><td><b>Public repos running the Action</b> (a workflow in the repo called our Action endpoint, GitHub-signed; opt-in)</td><td>${a.action_public_repos.last_7_days.repos}</td><td>${a.action_public_repos.last_28_days.repos}</td><td><small>${list(a.action_public_repos.last_28_days.top)}</small></td></tr>
+<tr><td><b>Repos fetching the README badge</b></td><td>${a.badge_repos.last_7_days.repos}</td><td>${a.badge_repos.last_28_days.repos}</td><td><small>${list(a.badge_repos.last_28_days.top)}</small></td></tr>
+</tbody></table><p><small>Full UTC days to ${a.as_of}. ${a.definition}</small></p>`;
+}
+
+export function arenaStallLine(a: ArenaStall | null) {
+  if (!a) return html`<p class="arena-stall" data-arena-stalled="unknown" style="color:#f85149"><b>Arena status couldn't be worked out just now</b> (see the Worker log).</p>`;
+  if (!a.arena_stalled)
+    return html`<p data-arena-stalled="false"><small>Arena running: last bout finished ${a.last_bout_finished_at ?? "never"}${a.hours_since_last_bout === null ? "" : ` (${a.hours_since_last_bout} hours ago)`}; ${a.queued_runs} runs queued. <a href="/admin/arena-status.json">Status JSON</a></small></p>`;
+  return html`<div class="arena-stall" data-arena-stalled="true" data-stall-cause="${a.stall_cause}" role="alert" style="border:2px solid #f85149;color:#f85149;padding:.5rem .75rem;margin:.5rem 0">
+<b>${a.alert}</b>
+<ul>${a.lanes.map((l) => html`<li data-lane="${l.lane}">${l.lane}: ${l.paused ? html`<b>paused</b> (${l.reason})` : "not paused by the last tick"}</li>`)}</ul>
+<small>Last tick summary saved ${a.last_tick_at ?? "never (none in the last 7 days)"}. ${a.definition} <a href="/admin/arena-status.json">Status JSON</a></small></div>`;
+}
+
+/** Beside the north star's daily series: dated notes on days known to hold something odd (KNOWN_ANOMALIES). */
+export function anomalyNotes(daily: { day: string }[]) {
+  const list = daily.length ? anomaliesBetween(daily[0]!.day, daily.at(-1)!.day) : [];
+  if (!list.length) return "";
+  return html`<ul class="known-anomalies">${list.map((a) => html`<li data-anomaly="${a.from}"><small><b>${a.from === a.to ? a.from : `${a.from} to ${a.to}`}:</b> ${a.note} <i>Source: ${a.source}. Stored history is not changed.</i></small></li>`)}</ul>`;
+}
+
+/** ADR 0124 am. 1: a filtered KPI under the current and the old bot rule, side by side, for 28 days from the change. */
+export function ruleComparisonCell(detail: Kpi["detail"]) {
+  const r = detail?.rule_comparison as import("../services/kpis").RuleComparison | undefined;
+  if (!r) return "";
+  return html`<br><small data-rule-comparison="${r.current.rule}"><b>${r.current.rule} (current): ${r.current.value.toLocaleString("en-US")}</b> · ${r.previous.rule ?? "old rule"} (old rule): ${r.previous.value.toLocaleString("en-US")}. Both shown ${r.since} to ${r.until} (28 days from the change).</small>`;
+}
+
 /** The dated definition of "likely bot" (services/bots.ts BOT_RULE), as applied now. */
-export function botRulePanel() {
+export function botRulePanel(v2Since: string | null = null) {
   const r = BOT_RULE;
-  return html`<h2 id="bot-rule">"Likely bot": the definition (${r.version}, in force since ${r.in_force_since}; written ${r.written})</h2>
+  return html`<h2 id="bot-rule">"Likely bot": the definition (${r.version}, in force since ${v2Since ?? r.in_force_since}; written ${r.written})</h2>
+<p data-k="bot_v2_since"><small>${v2Since ? html`${r.version} first counted here on ${v2Since} (first row of <code>${BOT_EXCLUDED.api_check_v2_empty_ua}</code>).` : html`${r.version} has not counted anything here yet (no <code>${BOT_EXCLUDED.api_check_v2_empty_ua}</code> row): it takes effect with the first release that carries it.`} Known anomalies: ${KNOWN_ANOMALIES.map((a) => `${a.from} to ${a.to}`).join(", ")}.</small></p>
 <p><small>Source: ${r.source}. Bots still get every page and answer; only the counters leave them out.</small></p>
 <p><b>Web pages, badges and images</b>: a request is a likely bot when any of these holds.</p>
 <ol>${r.page.map((x) => html`<li><small>${x}</small></li>`)}</ol>
@@ -343,21 +395,28 @@ site.get("/admin/kpis", async (c) => {
   // web checks are counted apart as internal:founder:* instead of as people outside (services/internal.ts OWN_COOKIE).
   c.header("Set-Cookie", OWN_COOKIE_HEADER);
   const north = kpis[0]!;
-  const daily = ((north.detail?.daily as { day: string; agents: number }[]) ?? []).map((d) => d.agents);
+  const dailyRows = (north.detail?.daily as { day: string; agents: number }[]) ?? [];
+  const daily = dailyRows.map((d) => d.agents);
+  const arena = third ? third.arena_status : await arenaStall(c.env).catch(() => null);
+  const dual = await dualCountWindow(c.env, Date.now()).catch(() => null);
+  const ci = await ciAdoption(c.env).catch((e) => (console.error("admin: ci adoption unavailable", String(e)), null));
   return send(
     c,
     {
       ...page,
       body: html`<h1 class="page-title">Growth KPIs</h1>
+${arenaStallLine(arena)}
 <p>Full UTC days to ${as_of}. Definitions: ADR 0039. Internal only. <a href="/admin/channels">Channel scoreboard, Sprint share loop and ClawHub use</a> (ADR 0133). <a href="/admin/tool-history">Tool-definition backfill</a> (ADR 0134).</p>
-<p><b>North star:</b> ${fmt(north.value)} ${north.unit} (${STATUS_LABEL[north.status]}); last 14 days ${spark(daily)}</p>
+<p><b>North star:</b> ${fmt(north.value)} ${north.unit} (${STATUS_LABEL[north.status]}); last 14 days ${spark(daily)}${ruleComparisonCell(north.detail)}</p>
+${anomalyNotes(dailyRows)}
 <table class="kpi-table">
 <thead><tr><th>KPI</th><th>Now</th><th>First target</th><th>Second target</th><th>Status</th><th>30-day trend</th></tr></thead>
 <tbody>${kpis.map(
-        (k) => html`<tr class="kpi-${k.status}"><td><b>${k.name}</b><br><small>${k.definition}</small></td><td>${fmt(k.value)} ${k.unit}${k.bot_filter ? botCell(k.bot_filter, as_of) : ""}</td><td>${fmt(k.first)}</td><td>${fmt(k.second)}</td><td>${STATUS_LABEL[k.status]}</td><td>${spark(trend(k.id))}</td></tr>`,
+        (k) => html`<tr class="kpi-${k.status}"><td><b>${k.name}</b><br><small>${k.definition}</small></td><td>${fmt(k.value)} ${k.unit}${ruleComparisonCell(k.detail)}${k.bot_filter ? botCell(k.bot_filter, as_of) : ""}</td><td>${fmt(k.first)}</td><td>${fmt(k.second)}</td><td>${STATUS_LABEL[k.status]}</td><td>${spark(trend(k.id))}</td></tr>`,
       )}</tbody></table>
 ${outsideNow ? outsideNowPanel(outsideNow) : html`<h2 id="outside-now">Outside use</h2><p>Couldn't be read just now (see the Worker log).</p>`}
 ${credit && byok ? creditPanel(credit, byok) : html`<h2 id="credit">Arena credit (ADR 0064)</h2><p>Couldn't be worked out just now (see the Worker log). The runner pauses new practice and panel bouts on credit-spending models while that's so.</p>`}
+${ciAdoptionPanel(ci)}
 ${landingFunnelPanel(funnel)}
 ${heroStats ? heroLinesPanel(heroStats) : ""}
 ${disputesPanel(disputes, Date.now(), csrf)}
@@ -368,7 +427,7 @@ ${small ? smallRowsPanel(small) : ""}
 ${third ? installReturnsPanel(third.install_returns) : ""}
 ${ownersPanel(kpis.find((k) => k.id === "active_owners"), kpis.find((k) => k.id === "owners_by_source"))}
 ${ownerFunnelPanel(kpis.find((k) => k.id === "verified_owners")?.detail as OwnerFunnel | undefined)}
-${botRulePanel()}
+${botRulePanel(dual?.since ?? null)}
 <details><summary>Detail (JSON)</summary><pre>${JSON.stringify(kpis.map((k) => ({ id: k.id, detail: k.detail ?? null })), null, 2)}</pre></details>
 
 <h2>Dataset inventory</h2>
@@ -405,6 +464,14 @@ site.get("/admin/stats/third-party.json", async (c) => {
   const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
   if (!s || !(await admin(c, s.session.h))) return c.json({ error: "forbidden" }, 403, headers);
   return c.json(await thirdPartyData(c.env), 200, headers);
+});
+
+/** ADR 0162: the Arena stall signal as JSON. Admins only, never cached, never indexed, never public. */
+site.get("/admin/arena-status.json", async (c) => {
+  const s = await currentSession(c);
+  const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
+  if (!s || !(await admin(c, s.session.h))) return c.json({ error: "forbidden" }, 403, headers);
+  return c.json({ internal_only: true, ...(await arenaStall(c.env)) }, 200, headers);
 });
 
 /**

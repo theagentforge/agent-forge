@@ -75,7 +75,8 @@ export function osvPackageFor(id: string): OsvPackage | null {
   const m = /^(npm|pypi):(.+)$/i.exec(id.trim());
   if (!m) return null;
   const name = m[2]!.trim();
-  if (m[1]!.toLowerCase() === "npm") return NPM_NAME.test(name.toLowerCase()) ? { ecosystem: "npm", name: name.toLowerCase() } : null;
+  // npm names are at most 214 characters (npm's own limit), which also keeps every KV key built from one short.
+  if (m[1]!.toLowerCase() === "npm") return name.length <= 214 && NPM_NAME.test(name.toLowerCase()) ? { ecosystem: "npm", name: name.toLowerCase() } : null;
   return PYPI_NAME.test(name) && name.length <= 128 ? { ecosystem: "PyPI", name: pypiName(name) } : null;
 }
 

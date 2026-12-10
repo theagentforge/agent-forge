@@ -146,6 +146,16 @@ export function intervalText(s: Experiment["stats"]) {
   const end = (x: number) => (x >= 0 ? `${pct(x)}% fewer` : `${pct(-x)}% more`);
   return s.fewerLo >= 0 ? `${pct(s.fewerLo)}–${pct(s.fewerHi)}% fewer` : `from ${end(s.fewerHi)} to ${end(s.fewerLo)}`;
 }
+/**
+ * Audit 30 Nov (should-fix 10, Lab #3 sample size): the headline compares the card with no card, so the bouts behind it
+ * are those two arms; Lab #3 also ran a placebo and a model-specific arm. One wording everywhere, from the counts:
+ * "984 bouts in the two compared arms, 1,968 in the experiment" (lab/003-trap-cards/RESULTS.md: 1,968, 4 arms).
+ */
+export function sizeText(s: Pick<Experiment["stats"], "card" | "none" | "boutsTotal">) {
+  const n = (x: number) => x.toLocaleString("en-US");
+  const compared = s.card.n + s.none.n;
+  return compared === s.boutsTotal ? `${n(compared)} bouts` : `${n(compared)} bouts in the two compared arms, ${n(s.boutsTotal)} in the experiment`;
+}
 export const pText = (p: number) => (p < 0.001 ? "p < 0.001" : `p = ${p.toFixed(2)}`);
 
 /** Both experiments as structured data (AGENTS.md rule 7), for the home page JSON twin and /trap-card.json. */
@@ -161,6 +171,7 @@ export function experimentsData() {
       model_job_pairs: s.pairs,
       bouts: s.boutsTotal,
       bouts_per_arm: s.card.n,
+      bouts_in_compared_arms: s.card.n + s.none.n,
       trap_rate: { none: r3(s.none.rate), ...(s.placebo ? { placebo: r3(s.placebo.rate) } : {}), card: r3(s.card.rate) },
       relative_reduction: r3(s.fewer),
       ci95: [r3(s.fewerLo), r3(s.fewerHi)],

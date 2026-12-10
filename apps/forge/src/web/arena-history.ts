@@ -4,12 +4,13 @@ import { GAP_METHOD, heldOutGap, MIN_GAP_ATTEMPTS, weeklyPooledGap, type GapRow,
 import { panelHistory, type PanelPoint } from "../arena/panel";
 import { getDb } from "../services/db";
 import { send, site } from "./pages";
+import { ratePct, pctRange } from "../arena/terms";
 
 // /arena/history (ADR 0058): the longitudinal panel (D7), pass rate per model version over time on the same frozen
 // held-out job versions, and the public-vs-held-out gap per ranked event (D1). Aggregates only: the held-out seeds,
 // briefs and logs are never published. JSON twin: numbers, ids and dates (AGENTS.md rule 7).
 
-const pct = (x: number | null) => (x === null ? "–" : `${Math.round(x * 100)}%`);
+const pct = (x: number | null) => (x === null ? "–" : ratePct(x));
 const pp = (x: number) => `${x > 0 ? "+" : ""}${Math.round(x * 100)} pts`;
 
 /** The visible canary line under pages that show Arena data (the head carries it as a comment and meta tag too). */
@@ -62,7 +63,7 @@ ${pts.map((p, i) => {
   const cx = x(times[i]!);
   return html`<g class="pt"><line class="axis" x1="${cx}" y1="${y(p.ci_95![0])}" x2="${cx}" y2="${y(p.ci_95![1])}"/><circle cx="${cx}" cy="${y(p.pass_rate!)}" r="5"/><text x="${cx + 8}" y="${y(p.pass_rate!) + 4}">${p.name}</text></g>`;
 })}
-</svg><p class="muted">Each point is one model version on the panel, placed at its last bout's date; the line through it is its 95% interval.</p>`;
+</svg><p class="muted">Each point is one model version on the panel, placed at its last bout's date; the line through it is its 95% interval. 95% intervals are rounded outwards (lower end down, upper end up), as on /security.</p>`;
 }
 
 /** The structured twin. */
@@ -106,7 +107,7 @@ site.get("/arena/history", async (c) => {
 ${points.length
   ? html`${historyChart(points)}<div class="table-wrap"><table class="table stack"><thead><tr><th scope="col">Model version</th><th scope="col">Pinned model · provider</th><th scope="col">Run</th><th scope="col" class="num">Passed</th><th scope="col" class="num">Pass rate (95% interval)</th></tr></thead>
 <tbody>${points.map(
-      (p) => html`<tr><td data-label="Model version">${p.name}${p.served_versions.length && !p.served_versions.every((v) => v === p.pinned_model) ? html`<br><span class="small muted">served as ${p.served_versions.join(", ")}</span>` : ""}</td><td data-label="Pinned"><code>${p.pinned_model}</code> · ${p.provider}</td><td data-label="Run">${p.last_run ?? html`<span class="muted">queued ${p.queued_at}</span>`}${p.status === "in_progress" ? html` <span class="label">in progress</span>` : ""}</td><td class="num" data-label="Passed">${p.passes} of ${p.bouts_done}<span class="muted"> (${p.bouts_planned} planned)</span></td><td class="num" data-label="Pass rate">${p.pass_rate === null ? html`<span class="muted">not yet measured</span>` : html`${pct(p.pass_rate)} <span class="muted">(${pct(p.ci_95![0])}–${pct(p.ci_95![1])})</span>`}</td></tr>`,
+      (p) => html`<tr><td data-label="Model version">${p.name}${p.served_versions.length && !p.served_versions.every((v) => v === p.pinned_model) ? html`<br><span class="small muted">served as ${p.served_versions.join(", ")}</span>` : ""}</td><td data-label="Pinned"><code>${p.pinned_model}</code> · ${p.provider}</td><td data-label="Run">${p.last_run ?? html`<span class="muted">queued ${p.queued_at}</span>`}${p.status === "in_progress" ? html` <span class="label">in progress</span>` : ""}</td><td class="num" data-label="Passed">${p.passes} of ${p.bouts_done}<span class="muted"> (${p.bouts_planned} planned)</span></td><td class="num" data-label="Pass rate">${p.pass_rate === null ? html`<span class="muted">not yet measured</span>` : html`${pct(p.pass_rate)} <span class="muted">(${pctRange(p.ci_95!)})</span>`}</td></tr>`,
     )}</tbody></table></div>
 <p class="small muted">${d.panel.job_versions} bouts is a small sample: the intervals are wide, and attempts on the same job are not fully independent. Read a change as real only when the intervals barely overlap.</p>`
   : html`<p class="empty">No model version has run the panel yet: not yet measured.</p>`}

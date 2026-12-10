@@ -43,7 +43,8 @@ export async function usageData(env: Env, now = Date.now()) {
   const sources = await db
     .select({ day: t.checkSources.day, n: sql<number>`count(*)` })
     .from(t.checkSources)
-    .where(sql`${t.checkSources.day} >= ${since}`)
+    // ADR 0124 am. 1: the v1-only marker rows (likely-bot/v2 leaves them out) are not check sources.
+    .where(sql`${t.checkSources.day} >= ${since} and ${t.checkSources.kind} != 'api_empty_ua'`)
     .groupBy(t.checkSources.day);
   const sourcesByDay = new Map(sources.map((s) => [s.day, Number(s.n)]));
   const owners = await db

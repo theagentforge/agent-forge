@@ -5,6 +5,7 @@ import { recordMiss, scanMissLabel } from "./services/misses";
 import { checkTool } from "./services/forge";
 import { checkShare, scanShare } from "./services/receipts";
 import { agentCheckAnswer, exposureAnswer, ownerClaim, resultsAnswer, watchAnswer, type Related } from "./services/compact";
+import { trapTest } from "./services/trap-test";
 import { arenaResults, ALL_TASKS, defaultResultsFilter } from "./arena/results";
 import { publicEvent, rankedEvents } from "./arena/views";
 import { JOBS } from "./arena/gauntlet";
@@ -281,7 +282,8 @@ function a2aRelated<T extends { related?: Related[] }>(answer: T) {
  * tagged callers (services/internal.ts, ADR 0067): their requests, checks and scans are counted apart as
  * `internal:<component>:*`, never as outside use. It changes nothing else.
  */
-export async function runSkill(env: Env, ip: string, req: A2ARequest | null, source: string = ip, internal: InternalComponent | null = null): Promise<Record<string, unknown>> {
+/** `ctx` (ADR 0159): the request context, for background work such as the trap_test refresh. */
+export async function runSkill(env: Env, ip: string, req: A2ARequest | null, source: string = ip, internal: InternalComponent | null = null, ctx: Pick<ExecutionContext, "waitUntil"> | null = null): Promise<Record<string, unknown>> {
   if (!req)
     return {
       ...inputNeeded("a2a", {
@@ -325,10 +327,11 @@ export async function runSkill(env: Env, ip: string, req: A2ARequest | null, sou
       const sent = Object.values(req.query).some((v) => v !== undefined);
       return { skill: "check-tool", ...inputNeeded("check-tool", { error: "invalid_query", needed: CHECK_NEEDED, detail: sent ? firstIssue(q.error) : null, examples: A2A_EXAMPLES["check-tool"], extra: { ...CHECK_QUERY_HELP } }) };
     }
-    const [, , r] = await Promise.all([recordCheck(env, "api", source, { internal }), recordToolCheck(env, q.data, Date.now(), { internal, channel: "a2a" }), checkTool(env, q.data)]);
+    const checked = checkTool(env, q.data, { caller: source });
+    const [, , r, trap] = await Promise.all([recordCheck(env, "api", source, { internal }), recordToolCheck(env, q.data, Date.now(), { internal, channel: "a2a", answered: checked }), checked, trapTest(env, { waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined })]);
     const share = await checkShare(env, r, q.data.id ?? q.data.url ?? q.data.fingerprint ?? "");
     // Compact by default, like /mcp/public (ADR 0056); a data part with "detail":"full" gets every field.
-    return { skill: "check-tool", result: a2aRelated(agentCheckAnswer({ ...r, share }, q.data, req.detail ?? "compact", { ownerClaim: ownerClaim(env.PUBLIC_ORIGIN, "check") })) };
+    return { skill: "check-tool", result: a2aRelated(agentCheckAnswer({ ...r, share }, q.data, req.detail ?? "compact", { ownerClaim: ownerClaim(env.PUBLIC_ORIGIN, "check"), trapTest: trap, origin: env.PUBLIC_ORIGIN })) };
   }
   let body = req.text ?? "";
   let sourceUrl: string | null = null;
@@ -391,7 +394,7 @@ const UNSUPPORTED = new Set([
 
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
-export async function handleRpc(env: Env, ip: string, body: unknown, version: string | undefined, internal: InternalComponent | null = null) {
+export async function handleRpc(env: Env, ip: string, body: unknown, version: string | undefined, internal: InternalComponent | null = null, ctx: Pick<ExecutionContext, "waitUntil"> | null = null) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return rpcError(null, -32600, "Request payload validation error");
   const { id, method, params } = body as { id?: unknown; method?: unknown; params?: { message?: { parts?: unknown; contextId?: unknown } } };
   if ((body as { jsonrpc?: unknown }).jsonrpc !== "2.0" || typeof method !== "string") return rpcError(id, -32600, "Request payload validation error");
@@ -403,15 +406,15 @@ export async function handleRpc(env: Env, ip: string, body: unknown, version: st
   if (!SEND.has(method)) return rpcError(id, -32601, "Method not found");
   const message = params?.message;
   if (!message || typeof message !== "object" || !Array.isArray(message.parts)) return rpcError(id, -32602, "Invalid parameters: params.message.parts is required");
-  const reply = await answer(env, ip, message, internal);
+  const reply = await answer(env, ip, message, internal, ctx);
   // v0.3 used a "kind" discriminator and lower-case roles; v1.0 wraps the reply as { message } and uses ROLE_AGENT.
   if (method === "message/send") return { jsonrpc: "2.0", id: id ?? null, result: { kind: "message", messageId: reply.messageId, contextId: reply.contextId, role: "agent", parts: [{ kind: "data", data: reply.data }] } };
   return { jsonrpc: "2.0", id: id ?? null, result: { message: v1Message(reply) } };
 }
 
 /** One direct reply: the skill's structured data, in the caller's context when it gave one. */
-async function answer(env: Env, ip: string, message: { parts?: unknown; contextId?: unknown }, internal: InternalComponent | null = null) {
-  const data = await runSkill(env, ip, readRequest(message.parts), ip, internal);
+async function answer(env: Env, ip: string, message: { parts?: unknown; contextId?: unknown }, internal: InternalComponent | null = null, ctx: Pick<ExecutionContext, "waitUntil"> | null = null) {
+  const data = await runSkill(env, ip, readRequest(message.parts), ip, internal, ctx);
   const contextId = typeof message.contextId === "string" && message.contextId.length <= 128 ? message.contextId : crypto.randomUUID();
   return { data, contextId, messageId: crypto.randomUUID() };
 }
@@ -446,7 +449,7 @@ const rpc = async (c: Context<{ Bindings: Env }>) => {
   if (got && "tooLarge" in got) return c.json(rpcError(null, -32600, "Request too large"), 413);
   if (!got) return c.json(rpcError(null, -32700, "Invalid JSON payload"), 200);
   const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
-  return c.json(await handleRpc(c.env, ip, got.body, c.req.header("A2A-Version"), internalCaller(c.req.raw.headers)), 200, { "Cache-Control": "no-store" });
+  return c.json(await handleRpc(c.env, ip, got.body, c.req.header("A2A-Version"), internalCaller(c.req.raw.headers), c.executionCtx), 200, { "Cache-Control": "no-store" });
 };
 site.post(A2A_ROUTE, rpc);
 site.post(`${A2A_ROUTE}/`, rpc);

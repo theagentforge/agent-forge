@@ -68,7 +68,7 @@ site.get(BENCHMARK_HELD_OUT_PATH, async (c) => {
   const h = d.how_long_private;
   return send(c, {
     title: `${TRAP_SET_NAME}: held-out contract`,
-    description: `What ${TRAP_SET_NAME} keeps back from the public (held-out seeds, private trap families, unpublished job versions, the trap generator), what is published about it, and for how long it stays private.`,
+    description: `What ${TRAP_SET_NAME} keeps private (held-out seeds, private families, unpublished job versions, the generator), what is published about it and for how long.`,
     path: BENCHMARK_HELD_OUT_PATH,
     jsonAlternate: BENCHMARK_HELD_OUT_JSON_PATH,
     canary: CANARY,

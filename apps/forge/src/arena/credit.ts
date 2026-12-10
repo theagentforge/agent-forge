@@ -5,6 +5,7 @@ import { getDb } from "../services/db";
 import { readLedger } from "../services/llm-ledger";
 import { WEEKLY_ATTEMPTS, weeklyModels } from "./headline-slot";
 import { ALL_MODELS, type ArenaModel } from "./lineup";
+import { capState, effectiveCap, laneCaps } from "./caps";
 
 // Credit-aware routing (ADR 0064, Dinike 26 Oct 2026: use our own Anthropic key through OpenRouter BYOK wherever
 // possible, and keep prepaid OpenRouter credit for the work that needs it). Claude routes (provider "anthropic") are billed to our
@@ -19,8 +20,10 @@ import { ALL_MODELS, type ArenaModel } from "./lineup";
  * + 10 + 5 + 15; purchase fees are charged on top, not taken out) and $11.20 available with $133.80 used, which matches
  * 145 - 133.80. The old figure (132) made the guard read about -$1.68 and show a false "paused" note.
  * 4 Nov: Dinike topped up $15 for Forge Lab #5 ("topped up"), so 160.
+ * 9 Dec (20:11 Colombo): Dinike topped up $10 after the Arena stalled on a 402; the Credits page shows a $10.00
+ * transaction on Dec 9, 2026 and $10.48 available, so 170.
  */
-export const OPENROUTER_CREDIT_PURCHASED_USD = 160;
+export const OPENROUTER_CREDIT_PURCHASED_USD = 170;
 /** The cached reading of OpenRouter's key API. Read at most once an hour. */
 export const CREDIT_KV = "arena:or-credit";
 export const CREDIT_REFRESH_MS = 3_600_000;
@@ -321,10 +324,19 @@ export async function anthropicSpendThisMonth(env: Env, now = Date.now()) {
 export interface ClaudeBudget {
   /** No new Claude bout or call of ours starts. */
   paused: boolean;
-  /** "budget": the month's spend is at or over ANTHROPIC_GUARD_USD; "manual": CLAUDE_PAUSED_KV is set; "unavailable": the spend couldn't be read (fails closed). */
-  reason: "budget" | "manual" | "unavailable" | null;
+  /**
+   * "budget": the month's spend is at or over the guard (ANTHROPIC_GUARD_USD, or the lower KV cap, ADR 0163); "pacing":
+   * today's share of the KV cap is used (resumes tomorrow); "manual": CLAUDE_PAUSED_KV is set; "unavailable": the spend
+   * couldn't be read (fails closed).
+   */
+  reason: "budget" | "pacing" | "manual" | "unavailable" | null;
   spent_usd: number | null;
+  /** Today's spend, when pacing paused the lane. */
+  spent_today_usd?: number;
+  /** Where Claude stops this month: min(ANTHROPIC_GUARD_USD, the KV cap). */
   guard_usd: number;
+  /** ADR 0163: the KV cap (`arena:cap:anthropic-usd`), or null when not set. */
+  kv_cap_usd: number | null;
   limit_usd: number;
   /** The day the Console limit resets (YYYY-MM-DD, the 1st of next month). */
   resets_on: string;
@@ -356,10 +368,33 @@ export async function claudeBudget(env: Env, now = Date.now(), opts: { cached?: 
             return null;
           },
         );
-  if (manual) return { ...base, paused: true, reason: "manual", spent_usd: spent };
-  if (spent === null || manual === null) return { ...base, paused: true, reason: "unavailable", spent_usd: spent };
-  if (spent >= ANTHROPIC_GUARD_USD) return { ...base, paused: true, reason: "budget", spent_usd: spent };
-  return { ...base, paused: false, reason: null, spent_usd: spent };
+  // ADR 0163: a monthly cap set in KV lowers the guard (never raises it) and paces the month; unset, nothing changes.
+  const read = (await laneCaps(env, now)).anthropic;
+  // Review M2: a cap that couldn't be read (and has no earlier good value) pauses Claude, like an unreadable spend.
+  const kvCap = read === "unavailable" ? null : read;
+  const guard = effectiveCap(ANTHROPIC_GUARD_USD, kvCap);
+  const capped = { ...base, guard_usd: guard, kv_cap_usd: kvCap };
+  if (manual) return { ...capped, paused: true, reason: "manual", spent_usd: spent };
+  if (spent === null || manual === null || read === "unavailable") return { ...capped, paused: true, reason: "unavailable", spent_usd: spent };
+  if (spent >= guard) return { ...capped, paused: true, reason: "budget", spent_usd: spent };
+  // Pacing (start paths only: the public note reads `cached`): today's share of what the cap has left.
+  if (kvCap !== null && !opts.cached) {
+    const today = await anthropicSpendSince(env, Math.floor(now / 86_400_000) * 86_400_000, now).catch(() => null);
+    if (today === null) return { ...capped, paused: true, reason: "unavailable", spent_usd: spent };
+    if (capState(guard, spent, today, now) === "paced") return { ...capped, paused: true, reason: "pacing", spent_usd: spent, spent_today_usd: today };
+  }
+  return { ...capped, paused: false, reason: null, spent_usd: spent };
+}
+
+/** ADR 0163: Anthropic spend since `since` from stored bouts and the reply ledger (pacing; the house Sprint is monthly only). */
+export async function anthropicSpendSince(env: Env, since: number, now = Date.now()) {
+  const ids = claudeByokIds();
+  const [r] = await getDb(env)
+    .select({ c: sql<number>`coalesce(sum(${t.arenaRuns.byokCost}), 0)` })
+    .from(t.arenaRuns)
+    .where(and(inArray(t.arenaRuns.modelId, ids.length ? ids : ["-"]), gte(t.arenaRuns.finishedAt, Math.max(since, BYOK_FROM))));
+  const ledger = await readLedger(env.KV, since, now);
+  return Math.round((Number(r?.c ?? 0) + Object.values(ledger.total).reduce((a, x) => a + (x?.anthropic_usd ?? 0), 0)) * 10_000) / 10_000;
 }
 
 /** Whether a model-agnostic ops call (citations, tool selection) on this model may start now. */

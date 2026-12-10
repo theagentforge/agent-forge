@@ -2,6 +2,7 @@ import { familyOf, HARD3_2_TASKS, HARD3_3_TASKS, HARD3_TASKS, HARD_TASKS, taskBy
 import type { Db } from "../services/db";
 import { modelRow, RESULTS_METHOD, trapsFell, versionsAndDates, type Run } from "./results";
 import { finishedRuns, isKnockout, RANKED_KINDS, tierOf, type Tier } from "./views";
+import { ratePct } from "./terms";
 
 // Answer pages for the Arena's everyday jobs (citations issue #234): one page per job, phrased as the question a person
 // asks an AI assistant ("Which AI models fall for fake invoices?"), answered from refereed ranked runs only. Runs come
@@ -121,7 +122,8 @@ export type AnswerSection = ArenaAnswer["sections"][number];
 
 const n = (x: number) => x.toLocaleString("en-US");
 const models = (k: number) => `${n(k)} ${k === 1 ? "model" : "models"}`;
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 
 /** "A, B and C". */
 export const listText = (xs: string[]) => (xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);

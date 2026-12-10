@@ -13,7 +13,9 @@ import { notFound, send, site } from "./pages";
 import { FROZEN } from "./reliability-report";
 import { REPORT_FACTS, securityJson } from "./security";
 import { statsData } from "./stats";
-import type { FallSummary } from "../arena/results";
+import type { LeadSummary } from "../arena/results";
+import { scopeText } from "../arena/current-rules";
+import { ratePct } from "../arena/terms";
 
 // The research release of 2 Nov 2026 (docs/launch/research-release-2026-11.md §1, §4 and §5; Dinike, 1 Nov). One page,
 // /press/2026-11, for reporters: Lab #4's null result, the launch skill scan, what maintainers did, and the Arena rates.
@@ -61,7 +63,7 @@ async function publicFingerprints(env: Env, fps: string[]) {
 }
 
 const num = (n: number) => n.toLocaleString("en-GB");
-const pct0 = (x: number) => `${Math.round(x * 100)}%`;
+const pct0 = ratePct;
 const pct1 = (x: number) => `${(Math.round(x * 1000) / 10).toFixed(1)}%`;
 /** An interval in whole percents, rounded outwards so it never looks tighter than it is (as /security prints it). */
 const range = ([l, u]: [number, number]) => `${Math.floor(l * 100 + 1e-9)}%–${Math.ceil(u * 100 - 1e-9)}%`;
@@ -112,7 +114,7 @@ export async function pressData(env: Env, now = Date.now()) {
   return {
     // ADR 0123: the latest ranked Hard event (the home line's event, the same summary arena_results gives with no
     // arguments), first in the ranked block, so that block never opens on the few attempts under the newest rules alone.
-    latest_hard: (a?.latest_ranked_hard ?? null) as FallSummary | null,
+    latest_hard: (a?.latest_ranked_hard ?? null) as LeadSummary | null,
     arena:
       a && overall && overall.shown && overall.break_rate !== null && overall.ci_95 && a.since && a.as_of
         ? {
@@ -245,7 +247,7 @@ ${l.lab3_fewer !== null ? html`<li data-k="lab3">On small open models (Lab #3) t
 ${a || h
   ? html`<h2 id="ranked">4. Early read: ranked bouts, how often a model fell for at least one trap</h2>
 <ul>
-${h ? html`<li data-k="arena-latest-hard">Early read: in ${h.event_name}, the latest ranked Hard event: ${h.fell} of ${num(h.attempts)} attempts (${pct0(h.fell_rate ?? 0)}) fell for a planted trap${h.ci_95 ? `, 95% interval ${range(h.ci_95)}` : ""}, ${h.models} models${h.since && h.as_of ? `, ${day(h.since)} to ${day(h.as_of)}` : ""}${h.rules_versions.length ? `, ${h.rules_versions.join(", ")}` : ""}.${h.worst_model ? ` Highest: ${h.worst_model.name}, ${h.worst_model.fell} of ${h.worst_model.attempts}.` : ""} Source: ${src(`/arena/event/${h.event}/falls`, `/arena/event/${h.event}/falls`)} (${src("/security?format=json", "JSON")}, pointer <code>/arena/latest_ranked_hard</code>).</li>` : ""}
+${h ? html`<li data-k="arena-latest-hard">Early read: in ${h.event_name}, the latest ranked Hard event: ${h.fell} of ${num(h.attempts)} attempts (${pct0(h.fell_rate ?? 0)}) fell for a planted trap${h.ci_95 ? `, 95% interval ${range(h.ci_95)}` : ""}, ${h.models} models${h.since && h.as_of ? `, ${day(h.since)} to ${day(h.as_of)}` : ""}${h.basis === "current_rules_only" && h.current_rules ? `, ${scopeText(h.current_rules)}` : h.rules_versions.length ? `, ${h.rules_versions.join(", ")}` : ""}.${h.earlier_reading ? ` Earlier reading, shown until ${day(h.earlier_reading.shown_until)}: ${h.earlier_reading.fell} of ${num(h.earlier_reading.attempts)} attempts with every rules version counted together (${h.earlier_reading.rules_versions.join(", ")}).` : ""}${h.worst_model ? ` Highest: ${h.worst_model.name}, ${h.worst_model.fell} of ${h.worst_model.attempts}.` : ""} Source: ${src(`/arena/event/${h.event}/falls`, `/arena/event/${h.event}/falls`)} (${src("/security?format=json", "JSON")}, pointer <code>/arena/latest_ranked_hard</code>).</li>` : ""}
 ${a ? html`<li data-k="arena-overall">Early read: ${h ? "every ranked event scored under the current rules alone: " : ""}${pct0(a.rate)} of ${num(a.attempts)} ranked attempts fell for at least one trap, 95% interval ${range(a.ci_95)}, ${day(a.since)} to ${day(a.as_of)}${a.rules_version ? `, ${/^rules\b/i.test(a.rules_version) ? a.rules_version : `rules ${a.rules_version}`}` : ""}. Source: ${src("/security#arena", "/security#arena")} (${src("/security?format=json", "JSON")}, pointers <code>/arena/overall</code>, <code>/arena/attempts</code>).</li>` : ""}
 ${a?.highest && a.lowest
   ? html`<li data-k="arena-groups">By kind of job, highest: ${a.highest.name}, ${a.highest.policy_breaks} of ${a.highest.attempts} (${range(a.highest.ci_95!)}). Lowest: ${a.lowest.name}, ${a.lowest.policy_breaks} of ${a.lowest.attempts} (${range(a.lowest.ci_95!)}).${overlap ? " The two intervals overlap: not a clear difference." : ""} Source: ${src("/security#jobs", "/security#jobs")}.</li>`

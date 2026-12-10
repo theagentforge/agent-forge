@@ -103,10 +103,12 @@ export const HEADLINE: ArenaModel[] = [
   { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", lab: "OpenAI", division: "heavyweight", route: { kind: "openrouter", model: "openai/gpt-6.1-sol", provider: "openai" } },
   { id: "gemini-4-argon", name: "Gemini 4 Argon", lab: "Google", division: "heavyweight", route: { kind: "openrouter", model: "google/gemini-4-argon", provider: "google-vertex" } },
   { id: "mistral-large-4", name: "Mistral Large 4", lab: "Mistral AI", division: "heavyweight", route: { kind: "openrouter", model: "mistralai/mistral-large-4-0", provider: "mistral" } },
-  // DeepSeek's own API is filtered out by our no-data-collection rule (OpenRouter 404, 15 Oct), so DeepSeek's workhorse
-  // runs on Cloudflare Workers AI: the same model (V4 Pro 0813), no training on prompts. Its cost is estimated at list
-  // price, so it counts toward the practice allowance; its runs in headline events are still headline results.
-  { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", lab: "DeepSeek (open weights)", division: "heavyweight", route: { kind: "workers-ai", model: "@cf/deepseek-ai/deepseek-v4-pro-0813", priceIn: 1.32, priceOut: 3.96, maxTokens: 8192 } },
+  // DeepSeek's own API is filtered out by our no-data-collection rule (OpenRouter 404, 15 Oct). From 15 Oct to 20 Nov
+  // DeepSeek's workhorse ran on Cloudflare Workers AI (@cf/deepseek-ai/deepseek-v4-pro-0813, list-price estimates).
+  // Cloudflare retired that model on 20 Nov 2026, so it now runs the same weights (V4 Pro 0813) through OpenRouter on
+  // DeepInfra (fp8), pinned with no fallbacks and no training on prompts (ADR 0160). Same id, so its record carries on;
+  // each run stores the provider that served it. Costs are OpenRouter's reported usage, inside the monthly Arena cap.
+  { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", lab: "DeepSeek (open weights)", division: "heavyweight", route: { kind: "openrouter", model: "deepseek/deepseek-v4-pro-0813", provider: "deepinfra" } },
   { id: "qwen3.8-max", name: "Qwen3.8 Max", lab: "Alibaba", division: "heavyweight", route: { kind: "openrouter", model: "qwen/qwen3.8-max-0902", provider: "alibaba" } },
   // Added 5 Nov 2026 (Don, 5 Nov: use the Anthropic credits; ADR 0147 later found the key has a monthly limit, not an expiry; docs/ops/anthropic-credit-plan-
   // 2026-11.md). Anthropic's flagship, id and price from OpenRouter's model page on 5 Nov (anthropic/claude-opus-5.5,

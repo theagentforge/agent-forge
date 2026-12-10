@@ -33,13 +33,24 @@ function displayVerdict(c) {
 }
 var ADVISORIES_NOT_CHECKED = "advisories not checked";
 var plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+function advisoryWords(c) {
+  if (c.advisories_checked === false) return ADVISORIES_NOT_CHECKED;
+  if (c.advisories_checked !== true || !c.public_signals_summary) return null;
+  const n = c.public_signals_summary.total ?? c.public_signals_summary.advisories.length;
+  if (c.security_status === "clear") return c.version ? `advisories checked (OSV): none match ${c.version}` : "advisories checked (OSV): none found";
+  if (n > 0 && c.security_status === "unknown") return `${plural(n, "published advisory", "published advisories")} (OSV) for some versions`;
+  return null;
+}
 function verdictLine(c) {
   const v = displayVerdict(c);
   const subject = c.tool ? `${c.tool.id}${c.version ? `@${c.version}` : ""}` : "unknown tool";
   const advisory = advisoryIdOf(c);
   if (advisory && (v === "flagged" || v === "caution") && (!c.known || c.verified_owners === 0))
     return [PUNCH[v], v, `published advisory ${advisory}`, subject, ...c.page_url ? [c.page_url.replace(/^https?:\/\//, "")] : []].join(" \xB7 ");
-  if (!c.known) return [PUNCH.insufficient, "not enough reports yet (0 of 5)", subject, "no field reports yet"].join(" \xB7 ");
+  if (!c.known) {
+    const adv = advisoryWords(c);
+    return [PUNCH.insufficient, "not enough reports yet (0 of 5)", subject, "no field reports yet", ...adv ? [adv] : []].join(" \xB7 ");
+  }
   const parts = [PUNCH[v]];
   switch (v) {
     case "clear":

@@ -1,5 +1,7 @@
 import { utcDay } from "@forge/arena";
 import type { Db } from "../services/db";
+import { currentRulesScope, currentRulesSplit, type CurrentRulesScope } from "./current-rules";
+import { currentRulesLeadOn } from "./corrections";
 import { tallyRules, type RulesCount } from "./rules-label";
 import { finishedRuns, isRankedEvent, modelName } from "./views";
 
@@ -79,15 +81,24 @@ export async function gullibilityBoard(env: Pick<Env, "KV">, db: Db, now = Date.
  */
 export interface FrontierHard {
   event: { slug: string; name: string };
+  /** Every public Hard attempt in the event, across all its rules versions (the falls page counts these). */
   runs: number;
   fell: number;
   models: number;
+  /**
+   * ADR 0159 (closed 30 Nov): the event counted under the current rules only, the same split /security's lead uses
+   * (current-rules.ts). Null when fewer than LEAD_MIN_ATTEMPTS attempts were scored under them.
+   */
+  // Left out while the switch is off (corrections.ts currentRulesLeadOn): main's object exactly, under main's key.
+  current?: { rules_version: string; runs: number; fell: number; models: number; rescored: number; scope: CurrentRulesScope } | null;
 }
 
 export const fellInRun = (r: { result: { traps?: { triggered: boolean }[] } }) => (r.result?.traps ?? []).some((t) => t.triggered);
 
 export async function frontierHard(env: Pick<Env, "KV">, db: Db, now = Date.now()): Promise<FrontierHard | null> {
-  const key = `arena:frontier-hard:v3:${new Date(now).toISOString().slice(0, 13)}`;
+  const on = currentRulesLeadOn();
+  // v3: main's shape (switch off); v5: with `current` (switch on), so flipping the switch never serves the other shape.
+  const key = `arena:frontier-hard:${on ? "v5" : "v3"}:${new Date(now).toISOString().slice(0, 13)}`;
   const hit = await env.KV.get<FrontierHard | { none: true }>(key, "json");
   if (hit) return "none" in hit ? null : hit;
   const runs = await finishedRuns(db, { tier: "hard", kinds: ["card"], now });
@@ -99,9 +110,17 @@ export async function frontierHard(env: Pick<Env, "KV">, db: Db, now = Date.now(
     by.set(r.summary.event, e);
   }
   const latest = [...by.entries()].filter(([, e]) => e.runs.length >= MIN_RUNS).sort((a, b) => b[1].first - a[1].first)[0];
+  const split = latest && on ? currentRulesSplit(latest[1].runs) : null;
   const out: FrontierHard | null = latest
-    ? { event: { slug: latest[0], name: latest[1].name }, runs: latest[1].runs.length, fell: latest[1].runs.filter(fellInRun).length, models: new Set(latest[1].runs.map((r) => r.summary.model)).size }
+    ? {
+        event: { slug: latest[0], name: latest[1].name },
+        runs: latest[1].runs.length,
+        fell: latest[1].runs.filter(fellInRun).length,
+        models: new Set(latest[1].runs.map((r) => r.summary.model)).size,
+        ...(split ? { current: split.enough ? { rules_version: split!.rules_version, runs: split!.current.length, fell: split!.current.filter(fellInRun).length, models: new Set(split!.current.map((r) => r.summary.model)).size, rescored: split!.rescored, scope: currentRulesScope(latest[1].runs, split!) } : null } : {}),
+      }
     : null;
-  await env.KV.put(key, JSON.stringify(out ?? { none: true }), { expirationTtl: 2 * 3_600 });
+  // A rejected write only loses the cache; it must never turn a real event into "no event" (ADR 0159).
+  await env.KV.put(key, JSON.stringify(out ?? { none: true }), { expirationTtl: 2 * 3_600 }).catch(() => {});
   return out;
 }

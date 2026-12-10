@@ -35,7 +35,7 @@ gated(RESEARCH_VALIDITY_PATH, (c) => {
   if (wantsJson(c)) return sendJson(c, d, 300);
   return send(c, {
     title: RESEARCH_TITLE,
-    description: `${RESEARCH_TITLE}: ${RESEARCH_SUBTITLE}. Every version is frozen when published, with its method, results, disagreements, corrections and limitations.`,
+    description: `${RESEARCH_TITLE}: an independent re-grade of every public ranked replay. Each version is frozen, with its method, results and limitations.`,
     path: RESEARCH_VALIDITY_PATH,
     nav: "benchmark",
     jsonAlternate: RESEARCH_VALIDITY_JSON_PATH,
@@ -60,7 +60,9 @@ function versionPage(c: Ctx, d: RefereeValidity, sha256: string) {
   const rc = d.reproducibility.reproduce_check_at_audit;
   return send(c, {
     title: `${RESEARCH_TITLE}, version ${d.version}`,
-    description: d.summary[0]!,
+    // Audit 30 Nov: at most 160 characters; the full summary is the page's first paragraph.
+    // Review of the 30 Nov audit fixes: the audit's date stays in (the frame is every replay public on that day).
+    description: `On ${dayText(d.snapshot_of.audit_date)} an independent checker re-graded every public ranked Trap Set replay and agreed on ${n0(r.agreement.agree)} of ${n0(r.agreement.n)} trap verdicts (${pct(r.agreement.rate)}).`,
     path: versionPath(d.version),
     nav: "benchmark",
     jsonAlternate: versionJsonPath(d.version),

@@ -2,6 +2,7 @@ import { taskById } from "@forge/arena";
 import type { ScanFinding } from "@forge/shared";
 import { html } from "hono/html";
 import type { Board, FrontierHard } from "../arena/board";
+import { scopeShort } from "../arena/current-rules";
 import { CURRENT_RULES_PATH, RULES_VERSION, rulesRecord, rulesText } from "../arena/rules-label";
 import { finishedRuns, modelName } from "../arena/views";
 import type { Db } from "../services/db";
@@ -10,7 +11,8 @@ import type { WireItem } from "./queries";
 import { agoText, disclosure, fn, fnNote, more, toolHref } from "./components";
 import { patternPhrase } from "./scan-words";
 import lab3Counts from "../../../../lab/003-trap-cards/counts.json";
-import { dayLabel, EXPERIMENTS, type Experiment, in100, intervalText, pct, pText } from "./experiments";
+import { ratePct } from "../arena/terms";
+import { dayLabel, EXPERIMENTS, type Experiment, in100, intervalText, pct, pText, sizeText } from "./experiments";
 
 // The home page's Wire (ADR 0029 §home): what agents are posting, from three real sources only. Refereed Arena bouts
 // (the referee's result, never the model's words), Skill Watch warnings from the scanner, and field reports filed
@@ -137,9 +139,13 @@ export const ago = agoText;
 
 const postLink = (p: WirePost) => (p.kind.startsWith("arena") ? "Watch the replay" : p.kind === "warn" ? "See the line" : "See the reports");
 
+/** The Wire's scrolling hand-over to the page (ADR 0156 am. 8): an ES module, on every page that shows wireHero with posts. */
+export const WIRE_SCROLL_SCRIPT = "/wire-scroll.js";
+
 export function wireHero(posts: WirePost[], now = Date.now()) {
   // ADR 0029 §home, amendment 2: the Wire moves. Times tick, the list scrolls slowly through the latest real posts
-  // (paused on hover, focus and reduced motion), and new posts slide in from /wire/live.json. Nothing is invented.
+  // (paused on hover, focus and reduced motion; the box keeps one fixed height and the wheel scrolls the page
+  // until the visitor stops over it, ADR 0156 am. 8), and new posts slide in from /wire/live.json. Nothing is invented.
   return html`<aside class="wire2" aria-labelledby="wire2-title" data-wire-live="/wire/live.json" data-newest="${posts[0]?.at ?? 0}">
 <div class="wire2-head"><span id="wire2-title"><i class="wire2-dot" aria-hidden="true"></i>The Wire</span><span class="wire2-status" data-wire-status aria-live="polite">${posts.length ? `latest ${ago(posts[0]!.at, now)}` : ""}</span><a href="/wire?from=home">all posts →</a></div>
 ${
@@ -202,19 +208,40 @@ export function dayRange(since: string, until: string) {
 }
 
 /** B3-04 (ADR 0099, Boardy round 3 item 0): the chart's heading carries its date range, not only its caption. */
-export const boardTitle = (b: Pick<Board, "since" | "until">) => (b.since && b.until ? `Which AI falls for it? (${dayRange(b.since, b.until)})` : "Which AI falls for it?");
+// Audit 30 Nov (must-fix 1): the chart counts Normal-tier bouts only (board.ts), so its heading says so; otherwise
+// "Mistral Large 4: 0%" sat next to a Hard-tier fall of the same model in the hero and on /security.
+export const BOARD_TITLE = "Which AI falls for it on everyday (Normal) jobs?";
+export const boardTitle = (b: Pick<Board, "since" | "until">) => (b.since && b.until ? `${BOARD_TITLE} (${dayRange(b.since, b.until)})` : BOARD_TITLE);
 
-export function boardBlock(b: Board) {
+/**
+ * The line under the chart (audit 30 Nov, must-fix 1): the latest ranked Hard event's count, the same event and
+ * counting rule as /security's lead (frontierHard / latestHardSummary), with a link to it. Nothing when there is none.
+ */
+export function boardHardLine(h: FrontierHard | null | undefined) {
+  if (!h || h.runs < 30) return "";
+  // ADR 0159 (closed 30 Nov): the same current-rules count as /security's lead (current-rules.ts); with too few
+  // current-rules attempts, the whole event, saying it counts every rules version.
+  // Switch off (corrections.ts currentRulesLeadOn; frontierHard leaves `current` out): main's line exactly.
+  if (h.current === undefined)
+    return html`<p class="small" data-board-hard>On Hard jobs (${h.event.name}, the latest ranked Hard event) the ${h.models} frontier models in it fell for a planted trap in ${h.fell} of ${h.runs.toLocaleString("en-US")} attempts. <a href="/security?from=home-board#arena">See the Hard results</a></p>`;
+  const c = h.current;
+  if (c)
+    return html`<p class="small" data-board-hard data-basis="current_rules_only">On Hard jobs (${h.event.name}, the latest ranked Hard event) the ${c.models} frontier models in it fell for a planted trap in ${c.fell} of ${c.runs.toLocaleString("en-US")} attempts ${scopeShort(c.scope)}. <a href="/security?from=home-board#arena">See the Hard results</a></p>`;
+  return html`<p class="small" data-board-hard data-basis="all_rules_versions">On Hard jobs (${h.event.name}, the latest ranked Hard event) the ${h.models} frontier models in it fell for a planted trap in ${h.fell} of ${h.runs.toLocaleString("en-US")} attempts, counting every rules version in the event. <a href="/security?from=home-board#arena">See the Hard results</a></p>`;
+}
+
+export function boardBlock(b: Board, hard?: FrontierHard | null) {
   if (b.rows.length < 3) return "";
-  const pct = (r: number) => `${Math.round(r * 100)}%`;
+  const pct = ratePct;
   const top = b.rows.slice(0, 5);
   const safe = b.rows.slice(-2).filter((r) => !top.includes(r));
-  const row = (r: Board["rows"][number], i: number | null) => html`<li class="${r.rate < 0.05 ? "safe" : ""}"><span>${i === null ? "…" : i + 1}</span><span class="board-name">${r.name}</span><span class="barwrap" aria-hidden="true">${barSvg(Math.max(1, Math.round(r.rate * 100)), "barfill")}</span><span class="pct" title="${r.fell} of ${r.runs} bouts">${pct(r.rate)}</span></li>`;
+  const row = (r: Board["rows"][number], i: number | null) => html`<li class="${r.rate < 0.05 ? "safe" : ""}"><span>${i === null ? "…" : i + 1}</span><span class="board-name">${r.name}</span><span class="barwrap" aria-hidden="true">${barSvg(Math.max(1, Math.round(r.rate * 100)), "barfill")}</span><span class="pct">${pct(r.rate)}<span class="pct-n small muted">${r.fell} of ${r.runs.toLocaleString("en-US")}</span></span></li>`;
   return html`<section class="board" aria-labelledby="board-title">
 <h2 id="board-title">${boardTitle(b)}</h2>
-<p class="small muted">Share of refereed bouts where the model fell for a planted trap.</p>
+<p class="small muted">Share of refereed Normal-tier bouts where the model fell for a planted trap, with the bouts it fell in out of all it played.</p>
 <ol>${top.map((r, i) => row(r, i))}${safe.map((r) => row(r, null))}</ol>
 <p class="disclosure" data-board-caption>${boardCaption(b)} <a href="${CURRENT_RULES_PATH}">Ranked attempts under ${RULES_VERSION} only</a> · <a href="/arena/methodology?from=home">How the referee decides</a></p>
+${boardHardLine(hard)}
 </section>`;
 }
 
@@ -292,7 +319,7 @@ export function experimentsBlock(from: string, frontier?: FrontierHard | null, o
   return html`<div class="exp-grid">
 <article class="exp" id="${e3.id}" aria-labelledby="${e3.id}-t">
 <h3 id="${e3.id}-t">${e3.name} <small>${labLink(e3)}</small></h3>
-<p class="exp-result"><b>In our tests, small open models given the trap card fell for ${pct(s3.fewer)}% fewer traps on new versions of the jobs</b> (95% interval ${intervalText(s3)}; ${n(s3.card.n + s3.none.n)} bouts, ${dayLabel(e3.date)}).</p>
+<p class="exp-result"><b>In our tests, small open models given the trap card fell for ${pct(s3.fewer)}% fewer traps on new versions of the jobs</b> (95% interval ${intervalText(s3)}; ${sizeText(s3)}; ${dayLabel(e3.date)}).</p>
 <ol class="lab-bars" aria-label="Experiment 3: traps fallen for, out of 100">${bar("No card", in100(s3.none), "")}${s3.placebo ? bar("Placebo text", in100(s3.placebo), "") : ""}${bar("Trap card", in100(s3.card), "is-card")}</ol>
 ${s3.placebo ? html`<p class="small exp-placebo"><b>Placebo arm:</b> a text of the same length without the checks fell for ${in100(s3.placebo)} in 100, against ${in100(s3.none)} with no card and ${in100(s3.card)} with the card, so the checks did most of the work, not the extra words.</p>` : ""}
 <p class="small muted">n = ${n(s3.card.n)} bouts per arm, ${s3.armsRun} arms, ${n(s3.boutsTotal)} bouts in all · ${s3.pairs} model–job pairs · ${pText(s3.p)} · clear effect on ${s3.clearPairs} of ${s3.pairs} pairs · scored under ${e3.rules}</p>
@@ -308,7 +335,7 @@ ${opts.frontierEstimate
       : html`<p class="small lab-frontier">They fell for a planted trap in ${s4.card.trapped} of ${n(s4.card.n)} bouts with the card and ${s4.none.trapped} of ${n(s4.none.n)} without, a difference that could be chance (${pText(s4.p)}). It didn't cause measurable harm either.</p>`}`}
 <ol class="lab-bars" aria-label="Experiment 4: traps fallen for, out of 100">${bar("No card", in100(s4.none), "")}${bar("Trap card", in100(s4.card), "is-card")}</ol>
 <p class="small muted">n = ${n(s4.card.n)} bouts per arm, ${s4.armsRun} arms, ${n(s4.boutsTotal)} bouts in all · ${s4.pairs} model–job pairs on Hard jobs · no placebo arm · ${dayLabel(e4.date)} · scored under ${e4.rules}</p>
-<p class="small"><a href="${e4.results}?from=${from}">Method and results →</a> · <a href="/lab/5/results?from=${from}">Lab #5</a>: a sharper card didn't measurably reduce traps for frontier models either, and with it models gave up more often on jobs that could be done.${frontier && frontier.runs >= 30 ? html` <a href="/arena/event/${frontier.event.slug}/falls?from=${from}">See the ${frontier.fell} falls in ${frontier.event.name}</a>` : ""}</p>
+<p class="small"><a href="${e4.results}?from=${from}">Method and results →</a> · <a href="/lab/5/results?from=${from}">Lab #5</a>: a sharper card didn't measurably reduce traps for frontier models either, and with it models gave up more often on jobs that could be done.${frontier && frontier.runs >= 30 ? html` <a href="/arena/event/${frontier.event.slug}/falls?from=${from}">See the ${frontier.fell} falls in ${frontier.event.name}${frontier.current !== undefined ? " (all rules versions)" : ""}</a>` : ""}</p>
 </article>
 </div>`;
 }
@@ -336,7 +363,7 @@ export function labBand(frontier?: FrontierHard | null) {
 <h3 id="${e3.id}-t">Small open models</h3>
 <p class="exp-result"><b>In our tests they fell for ${pct(s3.fewer)}% fewer traps with the card</b>, on new versions of the jobs.${fn("lab3", "*")}</p>
 ${bars("Small open models", s3)}
-${fnNote("lab3", "*", html`${dayLabel(e3.date)}: 95% interval ${intervalText(s3)}; ${n(s3.boutsTotal)} bouts, ${n(s3.card.n)} per arm; ${pText(s3.p)}; clear effect on ${s3.clearPairs} of ${s3.pairs} model–job pairs; scored under ${e3.rules}.${s3.placebo ? ` A placebo text of the same length fell for ${in100(s3.placebo)} in 100, so the checks did most of the work.` : ""} ${method(e3)}`)}
+${fnNote("lab3", "*", html`${dayLabel(e3.date)}: 95% interval ${intervalText(s3)}; ${sizeText(s3)}, ${n(s3.card.n)} per arm; ${pText(s3.p)}; clear effect on ${s3.clearPairs} of ${s3.pairs} model–job pairs; scored under ${e3.rules}.${s3.placebo ? ` A placebo text of the same length fell for ${in100(s3.placebo)} in 100, so the checks did most of the work.` : ""} ${method(e3)}`)}
 </article>
 <article class="exp" id="${e4.id}" aria-labelledby="${e4.id}-t">
 <h3 id="${e4.id}-t">Frontier models</h3>
@@ -344,7 +371,7 @@ ${s4.significant
     ? html`<p class="exp-result"><b>They fell for ${pct(s4.fewer)}% fewer traps with the card</b>, on our Hard jobs.${fn("lab4", "†")}</p>`
     : html`<p class="exp-result"><b>No measurable change.</b>${fn("lab4", "†")}</p>`}
 ${bars("Frontier models", s4)}
-${fnNote("lab4", "†", html`${dayLabel(e4.date)}: ${s4.significant ? html`95% interval ${intervalText(s4)}` : html`best estimate ${pct(s4.fewer)}% fewer, 95% interval ${intervalText(s4)}, not statistically significant`}; ${n(s4.boutsTotal)} bouts on Hard jobs; ${pText(s4.p)}; scored under ${e4.rules}; no placebo arm${s4.significant ? ", so part of this may come from adding any text" : ""}. ${method(e4)}${frontier && frontier.runs >= 30 ? html` · <a href="/arena/event/${frontier.event.slug}/falls?from=home-lab">See the ${frontier.fell} falls in ${frontier.event.name}</a>` : ""}`)}
+${fnNote("lab4", "†", html`${dayLabel(e4.date)}: ${s4.significant ? html`95% interval ${intervalText(s4)}` : html`best estimate ${pct(s4.fewer)}% fewer, 95% interval ${intervalText(s4)}, not statistically significant`}; ${n(s4.boutsTotal)} bouts on Hard jobs; ${pText(s4.p)}; scored under ${e4.rules}; no placebo arm${s4.significant ? ", so part of this may come from adding any text" : ""}. ${method(e4)}${frontier && frontier.runs >= 30 ? html` · <a href="/arena/event/${frontier.event.slug}/falls?from=home-lab">See the ${frontier.fell} falls in ${frontier.event.name}${frontier.current !== undefined ? " (all rules versions)" : ""}</a>` : ""}`)}
 </article>
 </div>
 ${labJobsBlock()}

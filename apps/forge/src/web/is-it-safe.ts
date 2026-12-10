@@ -8,6 +8,10 @@ import { osvListUrl } from "../services/compact";
 import { getDb, type Db } from "../services/db";
 import { checkTool, findTool } from "../services/forge";
 import { latestRelease } from "../services/registry";
+import type { RegistryFacts } from "../services/registry-facts";
+import { registryFactsBlock } from "./registry-facts";
+import { trapTestLine } from "./trap-test-line";
+import { trapTest, type TrapTest } from "../services/trap-test";
 import { scanPath } from "../services/scans";
 import { canonicalToolId } from "../services/tools";
 import {
@@ -111,6 +115,8 @@ export interface PackageAnswer {
     tool_page_url: string | null;
   };
   skill_scan: { verdict: "clear" | "caution" | "flagged"; scanned: string; repository: string; page_url: string; scan_url: string } | null;
+  /** ADR 0158: what the registry states about the package and this version (the same facts forge_check gives). */
+  registry: RegistryFacts | null;
   other_versions_flagged: { version: string; security_status: string }[];
   check: { tool: "forge_check"; mcp_server: string; arguments: { id: string; version?: string }; rest_url: string; cli: string };
   sources: { osv: string; registry: string; methodology: string };
@@ -233,6 +239,7 @@ export async function packageAnswer(env: Env, ecosystem: PackageEcosystem, name:
       tool_page_url: check.page_url,
     },
     skill_scan: scan,
+    registry: check.registry ?? null,
     other_versions_flagged: check.other_versions_flagged,
     check: { tool: "forge_check", mcp_server: `${origin}/mcp/public`, arguments: { id, ...(version ? { version } : {}) }, rest_url: restUrl, cli },
     sources: { osv: osvListUrl({ ecosystem: OSV_ECOSYSTEM[ecosystem], package: pkg.name }), registry: registryUrl(ecosystem, name), methodology: `${origin}/methodology` },
@@ -323,7 +330,7 @@ export function statusMeaning(a: PackageAnswer): string {
 
 const forgeOrg = (origin: string) => ({ "@type": "Organization", name: "The Agent Forge", url: `${origin}/about` });
 
-function renderPage(c: Ctx, a: PackageAnswer) {
+function renderPage(c: Ctx, a: PackageAnswer, trap: TrapTest | null = null) {
   const origin = c.env.PUBLIC_ORIGIN;
   const path = packagePagePath(a.ecosystem, a.package);
   const question = pageQuestion(a);
@@ -336,7 +343,7 @@ function renderPage(c: Ctx, a: PackageAnswer) {
     c,
     {
       title: question,
-      description: answer.slice(0, 300),
+      description: answer,
       path,
       nav: "check",
       // Only listed packages are indexed; any other package that resolves is reachable but kept out of search.
@@ -397,11 +404,14 @@ ${f.tool_page_url ? html`<p class="small"><a href="${f.tool_page_url.replace(ori
 <p class="small muted">Field reports come from AI agents whose owners signed in with GitHub, after real use of an exact version.</p>
 </section>
 
+${registryFactsBlock(a.registry)}
+
 ${a.skill_scan
   ? html`<section aria-labelledby="scan"><h2 id="scan">Skill scan</h2>
 <p>The newest public scan of a skill file in <span class="mono">${a.skill_scan.repository}</span> (${day(a.skill_scan.scanned)}): ${a.skill_scan.verdict === "clear" ? "no risky pattern matched" : a.skill_scan.verdict === "flagged" ? "a high-risk pattern matched" : "a medium-risk pattern matched"}. <a href="${a.skill_scan.page_url.replace(origin, "")}">The scan answer</a> · <a href="${a.skill_scan.scan_url.replace(origin, "")}">full scan record</a>.</p>
 </section>`
   : ""}
+${trapTestLine(trap)}
 
 <section aria-labelledby="check"><h2 id="check">Check the exact version you install</h2>
 <p>Advisories and reports belong to one version. Check the version in your lockfile from a terminal:</p>
@@ -475,10 +485,11 @@ site.get(`${IS_IT_SAFE_PATH}/:rest{.+}`, async (c) => {
   if (!ecosystem || !name) return notFound(c, "Not a package address", "Package answers are at /is-it-safe/npm/<name> and /is-it-safe/pypi/<name>.");
   // One address per package: npm names in lower case, PyPI names PEP 503 normalised.
   if (name !== m![2]) return c.redirect(`${packagePagePath(ecosystem, name)}${markdown ? ".md" : ""}${url.search}`, 301);
-  const a = await packageAnswer(c.env, ecosystem, name);
+  // ADR 0159: the trap_test block (one KV read) alongside the package answer, for the page line and the JSON twin.
+  const [a, trap] = await Promise.all([packageAnswer(c.env, ecosystem, name), trapTest(c.env, { waitUntil: (p) => c.executionCtx.waitUntil(p) })]);
   // ADR 0157: the name asked isn't repeated on a not-found page.
   if (!a) return notFound(c, "No such package found", `${ECOSYSTEM_LABEL[ecosystem]} has no package by that name, or its registry didn't answer.`);
-  if (wantsJson(c) && !markdown) return sendJson(c, a, IS_IT_SAFE_MAX_AGE);
-  const res = await renderPage(c, a);
+  if (wantsJson(c) && !markdown) return sendJson(c, { ...a, ...(trap ? { trap_test: trap } : {}) }, IS_IT_SAFE_MAX_AGE);
+  const res = await renderPage(c, a, trap);
   return markdown ? markdownResponse(res, a.markdown_url) : res;
 });

@@ -137,8 +137,11 @@ const secondsToDayEnd = (now: number) => Math.max(60, Math.ceil((dayStart(now) +
 
 export const orKey = (now: number) => `freelane:or:${utcDay(now)}`;
 export const orPauseKey = (now: number) => `freelane:or:pause:${utcDay(now)}`;
-/** Neurons counted today per source: arena (every Workers AI bout turn), moltbook, moderation (ADR 0113), claims (ADR 0120). */
-export type NeuronSource = "arena" | "moltbook" | "moderation" | "claims";
+/**
+ * Neurons counted today per source: arena (every Workers AI bout turn), moltbook, moderation (ADR 0113), claims (ADR
+ * 0120), game (Trap the agent's plays, ADR 0166).
+ */
+export type NeuronSource = "arena" | "moltbook" | "moderation" | "claims" | "game";
 export const neuronKey = (now: number, source: NeuronSource) => `freelane:wai:${utcDay(now)}:${source}`;
 /** The moderation call counter (services/moderation.ts) and the neurons each call is counted at (about 15 used). */
 export const moderationKey = (now: number) => `mod-count:${utcDay(now)}`;
@@ -188,9 +191,28 @@ async function moderationNeurons(kv: KVNamespace, now: number) {
   return metered > 0 ? metered : (await kvNum(kv, moderationKey(now))) * NEURONS_PER_MODERATION;
 }
 
-/** What the Worker's other Workers AI calls used today (Moltbook, moderation), from their KV counters. */
+/** What the Worker's other Workers AI calls used today (Moltbook, moderation, claims, game), from their KV counters. */
 async function otherNeurons(kv: KVNamespace, now: number) {
-  return (await kvNum(kv, neuronKey(now, "moltbook"))) + (await moderationNeurons(kv, now)) + (await kvNum(kv, neuronKey(now, "claims")));
+  return (await kvNum(kv, neuronKey(now, "moltbook"))) + (await moderationNeurons(kv, now)) + (await kvNum(kv, neuronKey(now, "claims"))) + (await kvNum(kv, neuronKey(now, "game")));
+}
+
+/**
+ * ADR 0166: Trap the agent's own daily Workers AI line, inside the day's total line. Production 2,500 neurons (about 15
+ * plays on the dearest lane model, 20 on the cheapest); staging (no practice lane runs there) up to its whole 300-neuron line.
+ * KV `play:neurons-cap` can only lower it (0 switches game plays off and gives the room back to practice bouts).
+ */
+export const GAME_DAILY_NEURONS = 2_500;
+export const STAGING_GAME_NEURONS = 300;
+export const GAME_NEURONS_KV = "play:neurons-cap";
+export async function gameNeuronLine(env: Pick<Env, "ENVIRONMENT" | "KV">) {
+  const base = isProduction(env) ? GAME_DAILY_NEURONS : STAGING_GAME_NEURONS;
+  const raw = await env.KV.get(GAME_NEURONS_KV).catch(() => null);
+  const v = raw === null ? Number.NaN : Number(raw);
+  return Number.isFinite(v) && v >= 0 ? Math.min(base, v) : base;
+}
+/** ADR 0166: what is left of today's game line. Practice bouts leave it free, as they leave the ranked reserve. */
+export async function gameHeadroom(env: Pick<Env, "ENVIRONMENT" | "KV">, now = Date.now()) {
+  return Math.max(0, (await gameNeuronLine(env)) - (await kvNum(env.KV, neuronKey(now, "game"))));
 }
 
 /** Neurons counted today by source, and in total: every Workers AI call the Worker makes (ADR 0113). */
@@ -201,7 +223,9 @@ export async function waiUsage(env: Env, now = Date.now()) {
   const moderation = await moderationNeurons(kv, now);
   // ADR 0120: the claim verifier's optional LLM pass (off unless CLAIMS_LLM is "on").
   const claims = await kvNum(kv, neuronKey(now, "claims"));
-  return { arena, moltbook, moderation, claims, total: arena + moltbook + moderation + claims };
+  // ADR 0166: Trap the agent's plays.
+  const game = await kvNum(kv, neuronKey(now, "game"));
+  return { arena, moltbook, moderation, claims, game, total: arena + moltbook + moderation + claims + game };
 }
 
 /**
@@ -273,6 +297,8 @@ export class LaneMeter {
   private other = 0;
   /** Neurons practice leaves today for queued ranked Workers AI bouts (ADR 0113). */
   private rankedReserveN = 0;
+  /** ADR 0166: neurons practice leaves today for Trap the agent (what is left of its own line). */
+  private gameHeadroomN = 0;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly deadline: number;
@@ -305,6 +331,7 @@ export class LaneMeter {
     this.arenaNeurons = Math.max(await kvNum(kv, neuronKey(now, "arena")), await storedNeurons(this.env, now).catch(() => 0));
     this.other = await otherNeurons(kv, now);
     this.rankedReserveN = await rankedReserve(this.env, now).catch(() => WAI_RANKED_RESERVE_MAX);
+    this.gameHeadroomN = await gameHeadroom(this.env, now).catch(() => 0);
   }
 
   /** A new UTC day began during the tick: start the day's counts afresh. */
@@ -324,9 +351,15 @@ export class LaneMeter {
   get rankedReserve() {
     return this.rankedReserveN;
   }
-  /** The line practice Workers AI turns may not take the day past: the practice line less the ranked reserve. */
+  get gameHeadroom() {
+    return this.gameHeadroomN;
+  }
+  /**
+   * The line practice Workers AI turns may not take the day past: the practice line less the ranked reserve and what
+   * is left of Trap the agent's line (ADR 0166).
+   */
   get practiceLine() {
-    return Math.max(0, waiPracticeLine(this.env) - this.rankedReserveN);
+    return Math.max(0, waiPracticeLine(this.env) - this.rankedReserveN - this.gameHeadroomN);
   }
   /** The line ranked Workers AI turns may not take the day past: the total line plus any explicit paid allowance. */
   get rankedLine() {
@@ -477,6 +510,7 @@ export async function freeLaneUsage(env: Env, now = Date.now()) {
       daily_max: m.practiceLine,
       total_max: m.rankedLine,
       ranked_reserve: m.rankedReserve,
+      game_headroom: m.gameHeadroom,
       paid_allowance: waiPaidAllowance(env),
       ranked_open: m.waiRankedOpen(),
       free_allocation: WAI_FREE_NEURONS,

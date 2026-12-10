@@ -19,7 +19,7 @@ import { DEFAULT_CONFIGS, dedupe, parseJsonc, serversIn, toolTarget, type Found,
 
 // The forge-check action (ADR 0011 d): checks the MCP servers and tools a repository configures, writes a job
 // summary, and fails the job when one is flagged. Read-only: it never sends anything about the repository except
-// the tool ids it checks. With `state-file` (kept between runs by actions/cache, committed nowhere) it also says what
+// the tool ids it checks, unless count-repo is on (ADR 0165: then one GitHub OIDC token naming the repository). With `state-file` (kept between runs by actions/cache, committed nowhere) it also says what
 // changed since the last run: new field reports, new advisories, a changed verdict. Each tool's answer ends with its
 // signed receipt link.
 
@@ -38,6 +38,13 @@ export interface Inputs {
   internal?: boolean;
   /** Where the last run's answers are kept (empty: no memory). Restored and saved by actions/cache. */
   stateFile?: string;
+  /**
+   * ADR 0165, opt-in (count-repo: true): after the checks, send one GitHub OIDC token (audience: the Forge) so the Forge
+   * can count this public repository's run and date its README badge. Needs `id-token: write`. Off by default.
+   */
+  countRepo?: boolean;
+  /** GitHub's OIDC request URL and token, present only when the job has `id-token: write`. */
+  oidc?: { url: string; token: string } | null;
 }
 
 /** GitHub owners whose runs are ours (K7). The tag only leaves checks out of The Forge's counts; it grants nothing. */
@@ -93,7 +100,30 @@ export function readInputs(env: Record<string, string | undefined>): Inputs | st
     failOnError: /^true$/i.test(get("fail-on-error")),
     origin,
     stateFile: get("state-file"),
+    countRepo: /^true$/i.test(get("count-repo")),
+    oidc: env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ? { url: env.ACTIONS_ID_TOKEN_REQUEST_URL, token: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN } : null,
   };
+}
+
+/**
+ * ADR 0165: the opt-in run count. Asks GitHub for an OIDC token for the Forge and sends it once; the token says which
+ * repository ran and whether it is public, signed by GitHub. Nothing else is sent. Never fails the job.
+ */
+export async function countRun(inputs: Inputs, io: Io): Promise<"sent" | "no_permission" | "failed"> {
+  if (!inputs.oidc) {
+    io.command("::notice title=forge-check::count-repo needs `permissions: id-token: write` on the job; the run was not counted.");
+    return "no_permission";
+  }
+  try {
+    const sep = inputs.oidc.url.includes("?") ? "&" : "?";
+    const t = await io.fetch(`${inputs.oidc.url}${sep}audience=${encodeURIComponent(inputs.origin)}`, { headers: { Authorization: `Bearer ${inputs.oidc.token}` }, signal: AbortSignal.timeout(10_000) });
+    const value = t.ok ? ((await t.json()) as { value?: unknown }).value : null;
+    if (typeof value !== "string") return "failed";
+    const res = await io.fetch(`${inputs.origin}/api/v1/action/run`, { method: "POST", headers: { ...checkHeaders(inputs.internal), Authorization: `Bearer ${value}` }, signal: AbortSignal.timeout(10_000) });
+    return res.ok ? "sent" : "failed";
+  } catch {
+    return "failed";
+  }
 }
 
 function blocks(v: Checked["verdict"], failOn: FailOn) {
@@ -218,6 +248,10 @@ export async function run(inputs: Inputs, io: Io): Promise<number> {
   if (memory) io.output("changed", String(checked.filter((c) => c.sinceChanged).length));
   io.output("checked", String(checked.length));
   io.output("blocked", blocked.map((b) => label(b.query)).join(","));
+  if (inputs.countRepo) {
+    const counted = await countRun(inputs, io);
+    io.log(`count-repo: ${counted === "sent" ? "run sent to The Forge" : counted === "no_permission" ? "not counted (no id-token permission)" : "not counted (request failed)"}`);
+  }
   const errors = checked.some((c) => c.verdict === "error");
   if (!checked.length) io.log("No MCP servers or tools found to check.");
   if (blocked.length) return 1;

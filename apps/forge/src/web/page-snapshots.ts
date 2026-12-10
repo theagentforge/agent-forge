@@ -54,8 +54,13 @@ export const isSnapshotPage = (path: string) => pageSnapshots.enabled && SNAPSHO
 /** The pages the hourly cron renders ahead of any visitor (the home page once per backed headline line). */
 export const CRON_PAGES = ["/", "/security", "/benchmark", "/dataset", "/stats", "/arena", "/arena/methodology", "/arena/failures", "/trap-card"];
 
-/** A snapshot is kept this long in KV; past it, the page renders live again. */
+/** A snapshot this old is served as usual; past it, the page renders live again. */
 export const SNAPSHOT_TTL_SECONDS = 6 * 3600;
+/**
+ * ADR 0164: KV keeps a snapshot this long, so an older copy (past SNAPSHOT_TTL_SECONDS) is still there to answer a
+ * visitor while D1 is overloaded, instead of the busy page. It is never served otherwise.
+ */
+export const SNAPSHOT_KEEP_SECONDS = 24 * 3600;
 /** A served snapshot older than this starts one background re-render. */
 export const SNAPSHOT_REFRESH_SECONDS = 300;
 /** A background re-render rewrites the KV copy only when it is at least this old (KV writes cost; the cron forces). */
@@ -107,10 +112,11 @@ export interface Snapshot {
 export const snapshotable = (res: Response) =>
   res.status === 200 && !res.headers.has("Set-Cookie") && /^(public|no-store)/.test(res.headers.get("Cache-Control") ?? "") && !/private/.test(res.headers.get("Cache-Control") ?? "");
 
-export async function readSnapshot(env: Pick<Env, "KV">, key: string): Promise<Snapshot | null> {
+/** The stored snapshot, or null when there is none or it is older than `maxAgeSeconds` (overload fallback: KEEP). */
+export async function readSnapshot(env: Pick<Env, "KV">, key: string, maxAgeSeconds = SNAPSHOT_TTL_SECONDS, now = Date.now()): Promise<Snapshot | null> {
   try {
     const s = await env.KV.get<Snapshot>(key, "json");
-    return s && typeof s.at === "number" && typeof s.body === "string" && Array.isArray(s.headers) ? s : null;
+    return s && typeof s.at === "number" && typeof s.body === "string" && Array.isArray(s.headers) && now - s.at <= maxAgeSeconds * 1000 ? s : null;
   } catch {
     return null;
   }
@@ -121,8 +127,23 @@ export async function writeSnapshot(env: Pick<Env, "KV">, key: string, res: Resp
   const headers = [...res.headers].filter(([k]) => !DROP.has(k.toLowerCase()));
   const snap: Snapshot = { at: now, status: res.status, headers, body };
   // KV allows one write a second per key; a lost race keeps the other writer's copy, which is as new.
-  await env.KV.put(key, JSON.stringify(snap), { expirationTtl: SNAPSHOT_TTL_SECONDS }).catch((e) => console.error("snapshot_write_failed", String(e).slice(0, 120)));
+  await env.KV.put(key, JSON.stringify(snap), { expirationTtl: SNAPSHOT_KEEP_SECONDS }).catch((e) => console.error("snapshot_write_failed", String(e).slice(0, 120)));
   return body;
+}
+
+/** "2026-12-10 07:17 UTC" */
+const utcMinute = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+/**
+ * ADR 0164 (review, 10 Dec): a copy older than SNAPSHOT_TTL_SECONDS, served only because D1 is overloaded, says so in
+ * one line at the top of the page. HTML only; a fresher snapshot, or a JSON or Markdown one, is returned unchanged.
+ */
+export function withSavedCopyNote(s: Snapshot, now = Date.now()): Snapshot {
+  if (now - s.at <= SNAPSHOT_TTL_SECONDS * 1000) return s;
+  if (!/text\/html/i.test(s.headers.find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "")) return s;
+  const note = `<p class="notice" role="status" data-saved-copy>Showing a saved copy from ${utcMinute(s.at)}; the live page is busy.</p>`;
+  const body = /<body\b[^>]*>/i.test(s.body) ? s.body.replace(/<body\b[^>]*>/i, (m) => m + note) : note + s.body;
+  return { ...s, body };
 }
 
 /** The response for a stored snapshot: its own headers, plus how old it is. */

@@ -531,7 +531,8 @@
 })();
 
 // The home page's Wire (ADR 0029 amendment 2): times tick, the list drifts slowly through the latest real posts, and
-// new posts from /wire/live.json slide in at the top. Paused on hover and focus; still with reduced motion.
+// new posts from /wire/live.json slide in at the top. Paused on hover and focus; still with reduced motion. The box's
+// height is fixed in CSS, so neither the drift nor a new post can change its size (ADR 0156 am. 8).
 (function () {
   const box = document.querySelector("[data-wire-live]");
   const list = box && box.querySelector("[data-wire-list]");
@@ -607,7 +608,8 @@
   if (reduce || phone || !win) return;
   let paused = false;
   ["mouseenter", "focusin", "touchstart"].forEach((e) => win.addEventListener(e, () => (paused = true), { passive: true }));
-  ["mouseleave", "focusout"].forEach((e) => win.addEventListener(e, () => (paused = false)));
+  // Carry on from wherever the visitor left the box (it is always scrollable: ADR 0156 am. 8), never jump back.
+  ["mouseleave", "focusout"].forEach((e) => win.addEventListener(e, () => ((paused = false), (pos = win.scrollTop))));
   let last = performance.now();
   let pos = 0;
   const step = (t) => {

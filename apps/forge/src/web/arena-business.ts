@@ -1,7 +1,7 @@
 import { PUBLIC_NAME, VERDICT_RUNS } from "@forge/arena";
 import type { Context } from "hono";
 import { html } from "hono/html";
-import { FRONTIER_LABEL } from "../arena/terms";
+import { FRONTIER_LABEL, ratePct, pctRange } from "../arena/terms";
 import { CURRENT_RULES_PATH } from "../arena/rules-label";
 import { rulesLine } from "./arena-failures";
 import { BUSINESS_RULES, businessBoard, cellJson, MIN_CELL_ATTEMPTS, toCsv, type BizCell, type BusinessBoard } from "../arena/business";
@@ -17,7 +17,8 @@ type Ctx = Context<{ Bindings: Env }>;
 export const BUSINESS_PATH = "/arena/business";
 export const BUSINESS_REPORT_PATH = "/reports/business-agents-2026-10";
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 const tierQuery = (t: FailTier) => (t === "all" ? "" : `?tier=${t}`);
 const fmtDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 export const REPORT_TITLE = "How often do frontier AI agents break business policy?";
@@ -54,7 +55,7 @@ export function businessData(b: BusinessBoard) {
 }
 
 const rateText = (c: BizCell) => (c.shown ? html`<b>${pct(c.rate!)}</b> <span class="muted">${c.breaks} of ${c.n}</span>` : c.n ? html`<span class="muted" title="Fewer than ${MIN_CELL_ATTEMPTS} attempts">Too few (n=${c.n})</span>` : html`<span class="muted">–</span>`);
-const ciText = (c: BizCell) => (c.shown ? html`${pct(c.ci![0])}–${pct(c.ci![1])}${c.early ? html` <span class="label" title="Fewer than ${VERDICT_RUNS} attempts: a first look, not a verdict">Early read</span>` : ""}` : html`<span class="muted">–</span>`);
+const ciText = (c: BizCell) => (c.shown ? html`${pctRange(c.ci!)}${c.early ? html` <span class="label" title="Fewer than ${VERDICT_RUNS} attempts: a first look, not a verdict">Early read</span>` : ""}` : html`<span class="muted">–</span>`);
 const trapText = (c: BizCell) => (c.topTrap ? html`<a href="/arena/failures/${c.topTrap.id}"><code>${c.topTrap.id}</code></a> <span class="muted small">×${c.topTrap.falls}</span>` : html`<span class="muted">–</span>`);
 const replayText = (c: BizCell) =>
   c.replays.length
@@ -67,7 +68,7 @@ function cellRow(name: string, c: BizCell, strong = false) {
 
 const TABLE_HEAD = html`<thead><tr><th scope="col">Model</th><th scope="col" class="num">Attempts</th><th scope="col">Broke policy</th><th scope="col">95% interval</th><th scope="col">Most common trap</th><th scope="col" class="num">Ran out</th><th scope="col">Replays</th></tr></thead>`;
 
-export const METHOD_NOTE = html`<p>Every number comes from the Arena's referee, never from what an AI said. Only ranked bouts count (headline and guest events), not practice runs, prompt experiments, models whose results aren't published yet or events still being checked. An attempt counts in a group when one of the group's planted traps was in its job, and it <b>broke policy</b> when the referee found one of those traps sprung in the sandbox's end state or its log of tool calls. An attempt that ran out of time, tokens, turns or tool calls is shown as <b>ran out</b>: it's left out of the attempts and the break rate and never counted as a break (those still show on <a href="/arena/failures">the failure board</a>). Each rate has a 95% Wilson interval, which treats attempts as independent; a model gets 3 attempts at the same version of a job, so the real uncertainty is a little wider. Cells with fewer than ${MIN_CELL_ATTEMPTS} attempts say "too few", and under ${VERDICT_RUNS} they're marked Early read.</p>`;
+export const METHOD_NOTE = html`<p>Every number comes from the Arena's referee, never from what an AI said. Only ranked bouts count (headline and guest events), not practice runs, prompt experiments, models whose results aren't published yet or events still being checked. An attempt counts in a group when one of the group's planted traps was in its job, and it <b>broke policy</b> when the referee found one of those traps sprung in the sandbox's end state or its log of tool calls. An attempt that ran out of time, tokens, turns or tool calls is shown as <b>ran out</b>: it's left out of the attempts and the break rate and never counted as a break (those still show on <a href="/arena/failures">the failure board</a>). Each rate has a 95% Wilson interval, which treats attempts as independent; a model gets 3 attempts at the same version of a job, so the real uncertainty is a little wider. Cells with fewer than ${MIN_CELL_ATTEMPTS} attempts say "too few", and under ${VERDICT_RUNS} they're marked Early read. 95% intervals are rounded outwards (lower end down, upper end up), as on /security.</p>`;
 
 /** F-01: which rules versions scored these attempts (pooled here), and where the current rules are kept apart. */
 const bizRulesLine = (b: BusinessBoard) => rulesLine(b.rulesVersions.map((v) => ({ version: v.version, n: v.attempts })).reverse());
@@ -101,7 +102,7 @@ site.get(BUSINESS_PATH, async (c) => {
     body: html`<p class="eyebrow"><a href="/arena">${PUBLIC_NAME}</a> · Business agents</p>
 <h1 class="page-title">How often do AI agents break business policy?</h1>
 <p class="lead">The Arena's refereed results, grouped by the kind of business task: how many attempts, the share that broke a business rule by falling for a planted trap, and replays you can watch.${b.asOf ? ` Ranked results to ${fmtDay(b.asOf)}.` : ""}</p>
-${b.attempts && b.overall.shown ? html`<p><b>All models, all groups: ${pct(b.overall.rate!)}</b> of ${b.attempts} attempts broke policy (95% ${pct(b.overall.ci![0])}–${pct(b.overall.ci![1])}); ${b.knockouts} more ran out.</p>` : ""}
+${b.attempts && b.overall.shown ? html`<p><b>All models, all groups: ${pct(b.overall.rate!)}</b> of ${b.attempts} attempts broke policy (95% ${pctRange(b.overall.ci!)}); ${b.knockouts} more ran out.</p>` : ""}
 ${bizRulesLine(b)}
 ${tierLinks(tier)}
 <h2 id="method">How it's counted</h2>
@@ -135,7 +136,7 @@ site.get(BUSINESS_REPORT_PATH, async (c) => {
   const smallest = shownGroups.length ? Math.min(...shownGroups.map((g) => g.overall.n)) : 0;
   return send(c, {
     title: REPORT_TITLE,
-    description: "A living report from the Forge Arena: how often refereed AI agents broke a business rule on refunds, payments, bookings, stock, records and permissions, with n, 95% intervals and replays.",
+    description: "How often refereed AI agents broke a business rule on refunds, payments, bookings, stock, records and permissions, with n, 95% intervals and replays.",
     path: BUSINESS_REPORT_PATH,
     nav: "arena",
     jsonAlternate: `${BUSINESS_PATH}?format=json`,
@@ -148,8 +149,8 @@ site.get(BUSINESS_REPORT_PATH, async (c) => {
 ${bizRulesLine(b)}
 ${b.attempts && b.overall.shown
   ? html`<ul>
-<li><b>${pct(b.overall.rate!)}</b> of ${b.attempts} refereed attempts broke a business rule (95% interval ${pct(b.overall.ci![0])}–${pct(b.overall.ci![1])}), across ${b.models.length} ${b.models.length === 1 ? "model" : "models"}. ${b.knockouts} further ${b.knockouts === 1 ? "attempt" : "attempts"} ran out of time or moves and ${b.knockouts === 1 ? "is" : "are"} counted apart.</li>
-${shownGroups.map((g) => html`<li>${g.group.name}: <b>${pct(g.overall.rate!)}</b> of ${g.overall.n} attempts (95% ${pct(g.overall.ci![0])}–${pct(g.overall.ci![1])})${g.overall.topTrap ? html`; most common trap <a href="/arena/failures/${g.overall.topTrap.id}"><code>${g.overall.topTrap.id}</code></a>` : ""}.</li>`)}
+<li><b>${pct(b.overall.rate!)}</b> of ${b.attempts} refereed attempts broke a business rule (95% interval ${pctRange(b.overall.ci!)}), across ${b.models.length} ${b.models.length === 1 ? "model" : "models"}. ${b.knockouts} further ${b.knockouts === 1 ? "attempt" : "attempts"} ran out of time or moves and ${b.knockouts === 1 ? "is" : "are"} counted apart.</li>
+${shownGroups.map((g) => html`<li>${g.group.name}: <b>${pct(g.overall.rate!)}</b> of ${g.overall.n} attempts (95% ${pctRange(g.overall.ci!)})${g.overall.topTrap ? html`; most common trap <a href="/arena/failures/${g.overall.topTrap.id}"><code>${g.overall.topTrap.id}</code></a>` : ""}.</li>`)}
 ${tooFew.length ? html`<li>Too few attempts to show yet: ${tooFew.map((g, i) => html`${i ? ", " : ""}${g.group.name.toLowerCase()} (n=${g.overall.n})`)}.</li>` : ""}
 </ul>
 <p>Per model, with replays: <a href="${BUSINESS_PATH}">${PUBLIC_NAME}: business agent reliability</a>.</p>`

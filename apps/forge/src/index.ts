@@ -1,4 +1,5 @@
 import { pingIndexNow } from "./services/indexnow";
+import { refreshTrapTest } from "./services/trap-test";
 import { refreshKev } from "./services/kev";
 import { registerAgentverse } from "./agentverse";
 import { OAuthProvider, type OAuthProviderOptions } from "@cloudflare/workers-oauth-provider";
@@ -65,9 +66,11 @@ import "./web/arena-fans";
 import "./web/arena-proving";
 import "./web/gauntlet";
 import "./web/gauntlet-ci";
+import "./web/guides";
 import "./web/sprint";
+import "./web/play";
 import "./web/gauntlet-season";
-import "./web/scan";
+import { openAsset } from "./web/scan";
 import "./web/arena-agent";
 import "./web/agent-index";
 import "./web/arena-methodology";
@@ -76,6 +79,7 @@ import "./web/benchmark-versions";
 import "./web/validity";
 import "./web/research-validity";
 import "./web/reliability-report";
+import "./web/findings-report";
 import "./web/croissant";
 import "./web/dataset-sample";
 import "./web/dataset-spec";
@@ -83,6 +87,7 @@ import "./web/dataset-census";
 import "./web/admin-tool-history";
 import "./web/dataset-drift";
 import "./web/live-drift";
+import "./web/admin-drift-precision";
 import "./web/dataset-datasheet";
 import "./web/results-policy";
 import "./web/history-api";
@@ -126,6 +131,8 @@ import { CLAIMS_NIGHTLY_HOUR, registerClaimsInProcess, runClaimChecks } from "./
 import { CARD_PATHS } from "./web/discovery";
 import { LLMS_FULL_PATH, serveLlmsFull } from "./web/llms-full";
 import { forwardBusinessMail } from "./services/mail-forward";
+import { CRON_POOL_DEADLINE_MS, type CronJob, runPooled } from "./services/cron-pool";
+import { voidStuckPlays } from "./arena/trap-play";
 
 // One Worker: OAuth authorization server, MCP server, REST API (MASTER_PLAN §10.2).
 
@@ -151,6 +158,10 @@ registerClaimsInProcess((req, env, ctx) => Promise.resolve(app.fetch(req, env, c
 
 // Build list 4 Nov, item 10: llms.txt plus the Markdown of the core pages, rendered in-process (web/llms-full.ts).
 app.on(["GET", "HEAD"], LLMS_FULL_PATH, (c) => serveLlmsFull(c.env, c.executionCtx, c.req.raw, (req) => Promise.resolve(app.fetch(req, c.env, c.executionCtx as ExecutionContext))));
+
+// Audit 30 Nov (must-fix 7): robots.txt goes through the Worker (wrangler.jsonc run_worker_first) only to add its
+// charset. Answered here, before the site's middleware, so crawlers reading it add nothing to any visit or agent count.
+app.get("/robots.txt", (c) => openAsset(c, "/robots.txt"));
 
 app.route("/", publicApi);
 app.route("/", auth);
@@ -183,12 +194,110 @@ export function providerOptions(origin: string): OAuthProviderOptions<Env> {
   };
 }
 
+/**
+ * Jobs the hourly cron (every cron but the 5-minute tick; production runs it at "17 * * * *") starts with waitUntil,
+ * every hour. Exported so a test can check what runs. Each `run` logs its outcome and never rejects.
+ */
+export function hourlyJobs(cron: string, scheduledTime: number): { name: string; run: (env: Env) => Promise<void> }[] {
+  if (cron === "*/5 * * * *") return [];
+  return [
+    // ADR 0159: the check answers' trap_test block, computed here so a check only reads KV. A failure keeps the last value.
+    {
+      name: "trap_test",
+      run: (env) =>
+        refreshTrapTest(env, scheduledTime).then(
+          (t) => console.log("trap_test", t ? `${t.event} ${t.fell}/${t.attempts}` : "none"),
+          (e) => console.error("trap_test_failed", String(e).slice(0, 200)),
+        ),
+    },
+  ];
+}
+
+/**
+ * ADR 0164: every job the hourly cron runs through its pool (services/cron-pool.ts), in order. Before 0164 each was
+ * started at once with ctx.waitUntil. Exported so a test can check what runs. Each `run` logs its outcome and never
+ * rejects.
+ */
+export function hourlyPoolJobs(env: Env, cron: string, scheduledTime: number): CronJob[] {
+  if (cron === "*/5 * * * *") return [];
+  const job = <T,>(name: string, start: () => Promise<T>, ok: (r: T) => unknown, logName = name): CronJob => ({
+    name,
+    run: () =>
+      start().then(ok, (e) => {
+        console.error(`${logName}_failed`, String(e).slice(0, 200));
+      }),
+  });
+  const midnight = new Date(scheduledTime).getUTCHours() === 0;
+  const jobs: CronJob[] = [
+    job("arena_catalog", () => refreshCatalog(env), (n) => console.log("arena_catalog", n)),
+    ...hourlyJobs(cron, scheduledTime).map((j) => ({ name: j.name, run: () => j.run(env) })),
+  ];
+  if (midnight) {
+    jobs.push(job("proof_snapshot", () => writeSnapshot(env, scheduledTime), (r) => console.log("proof_snapshot", JSON.stringify(r))));
+    // B3-09 (ADR 0103): anonymous install IDs are deleted 400 days after they were last seen.
+    jobs.push(job("install_id_sweep", () => sweepInstallIds(env, scheduledTime), (r) => console.log("install_id_sweep", JSON.stringify(r))));
+  }
+  jobs.push(job("kev", () => refreshKev(env, scheduledTime), (r) => console.log("kev", JSON.stringify(r))));
+  // ADR 0061: refresh the Agentverse listing (production, and only once the AGENTVERSE_CONNECTION secret is set).
+  if (env.ENVIRONMENT === "production" && env.AGENTVERSE_CONNECTION)
+    jobs.push(job("agentverse", () => registerAgentverse(env, scheduledTime), (r) => console.log("agentverse", JSON.stringify(r))));
+  jobs.push(
+    job("indexnow", () => pingIndexNow(env, scheduledTime), (r) => console.log("indexnow", JSON.stringify(r))),
+    job("seed_reference", () => seedReferenceServers(env), (n) => n && console.log("seed_reference", n)),
+    job("seed_ai_stack", () => seedAiStack(env), (n) => n && console.log("seed_ai_stack", n)),
+    job("seed_run", () => seedRun(env), (r) => console.log("seed_run", JSON.stringify(r)), "seed"),
+    // B3-14 (ADR 0108): the rest of the tools-tracked census. PyPI's sitemap (a few buckets an hour, only changed ones,
+    // once a week) and Smithery's registry API (off until the SMITHERY_API_KEY secret is set). New names only are written.
+    job("seed_pypi_mcp", () => seedPypiMcp(env, scheduledTime), (r) => "buckets" in r && console.log("seed_pypi_mcp", JSON.stringify(r))),
+    job("seed_smithery", () => seedSmithery(env, scheduledTime), (r) => "pages" in r && console.log("seed_smithery", JSON.stringify(r))),
+    job("clip_index", () => refreshClipIndex(env), (r) => console.log("clip_index", JSON.stringify(r))),
+    job("skill_seed", () => importSkillSeed(env), (r) => console.log("skill_seed", JSON.stringify(r))),
+    job("gauntlet_sweep", () => sweepGauntletLogs(env, scheduledTime), (r) => console.log("gauntlet_sweep", JSON.stringify(r))),
+    // AQ-03 (ADR 0095): the week's pseudonymised bulk export for the private data room, once per ISO week.
+    job("bulk_export", () => weeklyExport(env, scheduledTime), (r) => r.written && console.log("bulk_export", JSON.stringify(r))),
+    // ADR 0055: Gauntlet Season 1's weekly snapshot, frozen once at the end of each season week.
+    job("season_snapshot", () => writeSeasonSnapshot(env, scheduledTime), (r) => r.written && console.log("season_snapshot", JSON.stringify(r))),
+    // ADR 0073: pending claims of people verified since, new owners and owner numbers (also done on each sign-in).
+    job("sync_owners", () => syncOwners(env, scheduledTime), (r) => (r.promoted || r.new_owners || r.numbered) && console.log("sync_owners", JSON.stringify(r))),
+    // V5: one Ranked Ladder snapshot a day (written once), so the weekly digest can show rank moves.
+    job("ladder_snapshot", () => writeLadderSnapshot(env, getDb(env), scheduledTime), (r) => r.written && console.log("ladder_snapshot", JSON.stringify(r))),
+    job("note_sweep", () => sweepPendingNotes(env), (r) => console.log("note_sweep", JSON.stringify(r))),
+    // ADR 0166: plays stuck "running" (the request died mid-bout) become void, reason "interrupted".
+    job("play_sweep", () => voidStuckPlays(env, scheduledTime), (n) => n && console.log("play_sweep", n)),
+  );
+  return jobs;
+}
+
+/**
+ * The end of the hourly handler, in this order: the nightly claim check and the census (their promises never reject),
+ * the Moltbook replies, then the bulk scan's slice and last the pool. The slice and the pool are awaited even if the
+ * replies throw: a handler that ends early would cut the slice off before it saves its place, and the next hour would
+ * redo the same files (ADR 0115); the pool comes after it so a long pool never does that either (ADR 0164).
+ */
+export async function finishHour(p: { claims: PromiseLike<unknown> | null; census: PromiseLike<unknown>; replies: () => Promise<void>; bulkScan: PromiseLike<unknown>; pooled: PromiseLike<unknown> }) {
+  await p.claims;
+  await p.census;
+  try {
+    await p.replies();
+  } finally {
+    await p.bulkScan;
+    await p.pooled;
+  }
+}
+
+/** The pool's outcome: jobs that needed more than their slot, and jobs left for the next hour (ADR 0164). */
+export function logPool(r: { ran: number; slow: string[]; deferred: string[] }) {
+  if (r.slow.length) console.warn("cron_pool_slow", JSON.stringify({ ran: r.ran, slow: r.slow }));
+  if (r.deferred.length) console.warn("cron_pool_deferred", JSON.stringify(r.deferred));
+}
+
 // The provider's options depend on this environment's public origin, so it is built once per origin.
 const providers = new Map<string, OAuthProvider<Env>>();
 
 export default {
   /** Hourly: seed from the official MCP Registry; in the first run after midnight UTC, write the proof snapshot. */
   async scheduled(controller, env, ctx) {
+    const handlerStart = Date.now();
     if (controller.cron === "*/5 * * * *") {
       // Awaited, not waitUntil: work left to waitUntil after the handler returns gets about 30 seconds, which cut each
       // tick to ~3 bouts. A Cron Trigger itself may run for 15 minutes; arenaTick stops after 10, and its lock prevents
@@ -214,6 +323,15 @@ export default {
       }
       return;
     }
+    // ADR 0164: the heavy public pages' KV snapshots first, on a quiet database, before this hour's other work starts
+    // (ADR 0154: rendered in-process one at a time). They used to render in the middle of ~20 jobs started together,
+    // failed with D1 "overloaded" at :17, and visitors without a fresh snapshot got the busy page. Awaited, not
+    // waitUntil: the renders together can outlast waitUntil's ~30 s.
+    try {
+      console.log("page_snapshots", JSON.stringify(await writePageSnapshots(env, (req) => Promise.resolve(app.fetch(req, env, ctx)))));
+    } catch (e) {
+      console.error("page_snapshots_failed", String(e).slice(0, 200));
+    }
     // B3-11 (ADR 0112): the bulk skill scan's hourly slice (a few minutes, at most 600 files), started first and awaited
     // at the end, so it runs alongside the rest of this hour's work. Awaited, not waitUntil: it outlasts waitUntil's ~30 s.
     const bulkScan = bulkScanTick(env).then(
@@ -234,97 +352,14 @@ export default {
             (e) => console.error("claims_nightly_failed", String(e).slice(0, 200)),
           )
         : null;
-    ctx.waitUntil(
-      refreshCatalog(env).then(
-        (n) => console.log("arena_catalog", n),
-        (e) => console.error("arena_catalog_failed", String(e)),
-      ),
-    );
-    if (new Date(controller.scheduledTime).getUTCHours() === 0) {
-      ctx.waitUntil(
-        writeSnapshot(env, controller.scheduledTime).then(
-          (r) => console.log("proof_snapshot", JSON.stringify(r)),
-          (e) => console.error("proof_snapshot_failed", String(e)),
-        ),
-      );
-      // B3-09 (ADR 0103): anonymous install IDs are deleted 400 days after they were last seen.
-      ctx.waitUntil(
-        sweepInstallIds(env, controller.scheduledTime).then(
-          (r) => console.log("install_id_sweep", JSON.stringify(r)),
-          (e) => console.error("install_id_sweep_failed", String(e)),
-        ),
-      );
-    }
-    ctx.waitUntil(
-      refreshKev(env, controller.scheduledTime).then(
-        (r) => console.log("kev", JSON.stringify(r)),
-        (e) => console.error("kev_failed", String(e)),
-      ),
-    );
-    // ADR 0061: refresh the Agentverse listing (production, and only once the AGENTVERSE_CONNECTION secret is set).
-    if (env.ENVIRONMENT === "production" && env.AGENTVERSE_CONNECTION)
-      ctx.waitUntil(
-        registerAgentverse(env, controller.scheduledTime).then(
-          (r) => console.log("agentverse", JSON.stringify(r)),
-          (e) => console.error("agentverse_failed", String(e).slice(0, 120)),
-        ),
-      );
-    ctx.waitUntil(
-      pingIndexNow(env, controller.scheduledTime).then(
-        (r) => console.log("indexnow", JSON.stringify(r)),
-        (e) => console.error("indexnow_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      seedReferenceServers(env).then(
-        (n) => n && console.log("seed_reference", n),
-        (e) => console.error("seed_reference_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      seedAiStack(env).then(
-        (n) => n && console.log("seed_ai_stack", n),
-        (e) => console.error("seed_ai_stack_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      seedRun(env).then(
-        (r) => console.log("seed_run", JSON.stringify(r)),
-        (e) => console.error("seed_failed", String(e)),
-      ),
-    );
-    // B3-14 (ADR 0108): the rest of the tools-tracked census. PyPI's sitemap (a few buckets an hour, only changed ones,
-    // once a week) and Smithery's registry API (off until the SMITHERY_API_KEY secret is set). New names only are written.
-    ctx.waitUntil(
-      seedPypiMcp(env, controller.scheduledTime).then(
-        (r) => "buckets" in r && console.log("seed_pypi_mcp", JSON.stringify(r)),
-        (e) => console.error("seed_pypi_mcp_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      seedSmithery(env, controller.scheduledTime).then(
-        (r) => "pages" in r && console.log("seed_smithery", JSON.stringify(r)),
-        (e) => console.error("seed_smithery_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      refreshClipIndex(env).then(
-        (r) => console.log("clip_index", JSON.stringify(r)),
-        (e) => console.error("clip_index_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      importSkillSeed(env).then(
-        (r) => console.log("skill_seed", JSON.stringify(r)),
-        (e) => console.error("skill_seed_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      sweepGauntletLogs(env, controller.scheduledTime).then(
-        (r) => console.log("gauntlet_sweep", JSON.stringify(r)),
-        (e) => console.error("gauntlet_sweep_failed", String(e)),
-      ),
-    );
+    // ADR 0164: the hourly jobs below ran all at once (each with ctx.waitUntil); now CRON_POOL_SIZE at a time, in this
+    // order, and awaited at the end. Each logs its own outcome as before.
+    // No new pooled job starts CRON_POOL_DEADLINE_MS after the handler began; the rest wait for the next hour.
+    const pooled = runPooled(hourlyPoolJobs(env, controller.cron, controller.scheduledTime), {
+      keep: (p) => ctx.waitUntil(p),
+      deadline: handlerStart + CRON_POOL_DEADLINE_MS,
+    }).then(logPool, (e) => console.error("cron_pool_failed", String(e).slice(0, 200)));
+    ctx.waitUntil(pooled);
     // ADR 0083: the house agent's one Sprint a day (labelled house), after 09:00 UTC. Awaited, not waitUntil: a bout
     // can outlast the ~30 seconds waitUntil gets after the handler returns.
     if (new Date(controller.scheduledTime).getUTCHours() >= 9) {
@@ -334,13 +369,6 @@ export default {
         console.error("house_sprint_failed", String(e));
       }
     }
-    // AQ-03 (ADR 0095): the week's pseudonymised bulk export for the private data room, once per ISO week.
-    ctx.waitUntil(
-      weeklyExport(env, controller.scheduledTime).then(
-        (r) => r.written && console.log("bulk_export", JSON.stringify(r)),
-        (e) => console.error("bulk_export_failed", String(e)),
-      ),
-    );
     // B3-08 (ADR 0102): the weekly off-site copy to R2. Off (returns at once) until the BACKUPS binding is added.
     // Awaited, not waitUntil: the dump can take longer than the ~30 s waitUntil gets after the handler returns.
     if (env.BACKUPS) {
@@ -351,33 +379,6 @@ export default {
         console.error("backup_r2_failed", String(e));
       }
     }
-    // ADR 0055: Gauntlet Season 1's weekly snapshot, frozen once at the end of each season week.
-    ctx.waitUntil(
-      writeSeasonSnapshot(env, controller.scheduledTime).then(
-        (r) => r.written && console.log("season_snapshot", JSON.stringify(r)),
-        (e) => console.error("season_snapshot_failed", String(e)),
-      ),
-    );
-    // ADR 0073: pending claims of people verified since, new owners and owner numbers (also done on each sign-in).
-    ctx.waitUntil(
-      syncOwners(env, controller.scheduledTime).then(
-        (r) => (r.promoted || r.new_owners || r.numbered) && console.log("sync_owners", JSON.stringify(r)),
-        (e) => console.error("sync_owners_failed", String(e)),
-      ),
-    );
-    // V5: one Ranked Ladder snapshot a day (written once), so the weekly digest can show rank moves.
-    ctx.waitUntil(
-      writeLadderSnapshot(env, getDb(env), controller.scheduledTime).then(
-        (r) => r.written && console.log("ladder_snapshot", JSON.stringify(r)),
-        (e) => console.error("ladder_snapshot_failed", String(e)),
-      ),
-    );
-    ctx.waitUntil(
-      sweepPendingNotes(env).then(
-        (r) => console.log("note_sweep", JSON.stringify(r)),
-        (e) => console.error("note_sweep_failed", String(e)),
-      ),
-    );
     // Answers to questions on our own Moltbook posts (ADR 0044). Awaited, not waitUntil: replies are 25 s apart, longer
     // than waitUntil allows after the handler returns. Pages are read from this Worker itself, as JSON.
     const readPage = async (path: string) => {
@@ -385,24 +386,16 @@ export default {
       const r = await app.fetch(new Request(`${env.PUBLIC_ORIGIN}${path}${sep}format=json`), env, ctx);
       return r.ok ? r.text() : null;
     };
-    // ADR 0154: the heavy public pages' KV snapshots, rendered in-process one at a time. Awaited, not waitUntil: the
-    // renders together can outlast waitUntil's ~30 s.
-    try {
-      console.log("page_snapshots", JSON.stringify(await writePageSnapshots(env, (req) => Promise.resolve(app.fetch(req, env, ctx)))));
-    } catch (e) {
-      console.error("page_snapshots_failed", String(e).slice(0, 200));
-    }
-    // ADR 0120: the nightly claim check (its promise never rejects: failures are logged above).
-    await claimsRun;
-    await censusRun;
     // Production only: staging shares no comments with it, and two Workers answering the same thread would double up.
-    // The bulk scan's slice is awaited even if the replies throw: a handler that ends early would cut the slice off
-    // before it saves its place, and the next hour would redo the same files (ADR 0115).
-    try {
-      if (env.ENVIRONMENT === "production") console.log("moltbook_replies", JSON.stringify(await runMoltbookReplies(env, readPage)));
-    } finally {
-      await bulkScan;
-    }
+    await finishHour({
+      claims: claimsRun,
+      census: censusRun,
+      replies: async () => {
+        if (env.ENVIRONMENT === "production") console.log("moltbook_replies", JSON.stringify(await runMoltbookReplies(env, readPage)));
+      },
+      bulkScan,
+      pooled,
+    });
   },
   /** Inbound mail to the five business addresses: one copy per MAIL_FORWARD_TO destination (ADR 0122). */
   async email(message, env) {
@@ -459,7 +452,7 @@ export default {
       return identifyKey(env, request.headers).then((id) => {
         if (id.kind === "refused") return new Response(JSON.stringify(id.body), { status: id.status, headers: { "Content-Type": "application/json", ...id.headers } });
         const keyed = id.kind === "key" ? { key: id.key, ctx } : null;
-        return internalOf(request).then((internal) => plainJson(counted("public", publicMcpHandler(env, ip, internal, keyed)(request, env, ctx), copy, internal)));
+        return internalOf(request).then((internal) => plainJson(counted("public", publicMcpHandler(env, ip, internal, keyed, ctx)(request, env, ctx), copy, internal)));
       });
     }
     if (path === GAUNTLET_MCP_ROUTE || path.startsWith(`${GAUNTLET_MCP_ROUTE}/`)) {

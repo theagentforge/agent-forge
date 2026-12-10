@@ -3,6 +3,39 @@ import type { HtmlEscapedString } from "hono/utils/html";
 
 // The page shell for every public page (docs/BRAND.md §8). Server-rendered; works without JavaScript.
 
+/** Audit 30 Nov (should-fix 14): search engines cut a meta description at about 160 characters. */
+export const META_DESCRIPTION_MAX = 160;
+/** Share cards (og:, twitter:) keep the old limit of 300 characters (pages used to slice to it themselves). */
+export const SHARE_DESCRIPTION_MAX = 300;
+
+/** Shortens `name` with "…" so that `build(name)` fits `max` characters; the rest of the sentence is never cut. */
+export function fitName(build: (name: string) => string, name: string, max: number): string {
+  const room = max - build("").length;
+  if (name.length <= room) return build(name);
+  return build(`${name.slice(0, Math.max(1, room - 1)).trimEnd()}…`);
+}
+
+/**
+ * A description that fits `max` characters: whole sentences while they fit, so a cut never ends mid-claim; when even
+ * the first sentence is too long, cut at a word and end with "…". Pages write their own short descriptions, keeping
+ * any caveat (answers.ts answerMeta, pages.ts checkMeta); this is only the safety net for other generated ones.
+ * Tested in test/audit-2026-11-30.test.ts §9.
+ */
+export function clampText(text: string, max: number): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  let out = "";
+  for (const s of t.split(/(?<=[.!?])\s+(?=[A-Z0-9"“(])/)) {
+    const next = out ? `${out} ${s}` : s;
+    if (next.length > max) break;
+    out = next;
+  }
+  if (out) return out;
+  const cut = t.slice(0, max - 1);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > max / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:(–-]+$/, "")}…`;
+}
+
 export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
 export interface PageOptions {
@@ -70,9 +103,9 @@ export const HEAD_CTA = { href: "/gauntlet", label: "Run the Gauntlet", short: "
  * the acquisition story (ADR 0116). "Your agents" and llms.txt sit in the footer's last line.
  */
 export const LINK_GROUPS: { id: string; title: string; links: [string, string][] }[] = [
-  { id: "test", title: "Test", links: [["/arena", "Arena"], ["/gauntlet", "Gauntlet"], ["/benchmark", "Benchmark"], ["/trap-card", "Trap card"], ["/connect", "Connect your AI"]] },
+  { id: "test", title: "Test", links: [["/arena", "Arena"], ["/gauntlet", "Gauntlet"], ["/benchmark", "Benchmark"], ["/trap-card", "Trap card"], ["/connect", "Connect your AI"], ["/guides", "Guides"]] },
   { id: "check", title: "Check", links: [["/check", "Check a tool"], ["/scan", "Scan a skill"], ["/skill-watch", "Skill Watch"], ["/watchlist", "Watchlist"], ["/wire", "The Wire"]] },
-  { id: "data", title: "Data", links: [["/dataset", "Dataset spec"], ["/stats", "Stats"], ["/methodology", "Methodology"], ["/security", "Security"], ["/reports/mcp-registry-census-2026-10", "Registry census"]] },
+  { id: "data", title: "Data", links: [["/dataset", "Dataset spec"], ["/stats", "Stats"], ["/methodology", "Methodology"], ["/security", "Security"], ["/findings", "Findings"], ["/reports/mcp-registry-census-2026-10", "Registry census"]] },
   { id: "company", title: "Company", links: [["/about", "About"], ["/teams", "For teams"], ["/about#investors", "Investors and partners"], ["/results-policy", "Results policy"], ["/disputes", "Disputes"], ["/terms", "Terms"], ["/privacy", "Privacy"]] },
 ];
 const current = (o: PageOptions, key: string, href: string) => o.nav === key || o.path === href || o.path.startsWith(`${href}/`) || o.path.startsWith(`${href}?`);
@@ -121,7 +154,7 @@ export function renderPage(o: PageOptions): Html {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${fullTitle}</title>
-<meta name="description" content="${o.description}">
+<meta name="description" content="${clampText(o.description, META_DESCRIPTION_MAX)}">
 <link rel="canonical" href="${o.canonicalPath ? `${o.origin}${o.canonicalPath}` : url}">
 ${o.noindex ? html`<meta name="robots" content="noindex">` : o.noindexFollow ? html`<meta name="robots" content="noindex, follow">` : ""}
 ${o.canary ? html`${raw(`<!-- ${o.canary.replace(/-->|--/g, "")} -->`)}
@@ -136,7 +169,7 @@ ${(o.modules ?? []).map((src) => html`<script type="module" src="${src}"></scrip
 <meta property="og:site_name" content="${SITE_NAME}">
 <meta property="og:type" content="website">
 <meta property="og:title" content="${ogTitle}">
-<meta property="og:description" content="${o.description}">
+<meta property="og:description" content="${clampText(o.description, SHARE_DESCRIPTION_MAX)}">
 <meta property="og:url" content="${url}">
 <meta property="og:image" content="${image}">
 <meta property="og:image:width" content="1200">
@@ -144,7 +177,7 @@ ${(o.modules ?? []).map((src) => html`<script type="module" src="${src}"></scrip
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@theagentforgeio">
 <meta name="twitter:title" content="${ogTitle}">
-<meta name="twitter:description" content="${o.description}">
+<meta name="twitter:description" content="${clampText(o.description, SHARE_DESCRIPTION_MAX)}">
 <meta name="twitter:image" content="${image}">
 ${o.jsonLd ? html`<script type="application/ld+json">${raw(JSON.stringify(o.jsonLd).replace(/</g, "\\u003c"))}</script>` : ""}
 </head>

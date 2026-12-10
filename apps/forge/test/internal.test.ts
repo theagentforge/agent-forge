@@ -112,8 +112,8 @@ describe("the counters our callers add", () => {
 describe("end to end", () => {
   it("REST check: tagged makes no check source; a normal one still does; the answer is the same", async () => {
     const before = await counter("internal:scout:checks");
-    const tagged = await fetchWorker("/api/v1/check?id=npm:internal-rest-a", { headers: { "CF-Connecting-IP": "198.51.100.73", "X-Forge-Internal": "scout" } });
-    const plain = await fetchWorker("/api/v1/check?id=npm:internal-rest-b", { headers: { "CF-Connecting-IP": "198.51.100.74" } });
+    const tagged = await fetchWorker("/api/v1/check?id=npm:internal-rest-a", { headers: { "CF-Connecting-IP": "198.51.100.73", "X-Forge-Internal": "scout", "User-Agent": "curl/8.9" } });
+    const plain = await fetchWorker("/api/v1/check?id=npm:internal-rest-b", { headers: { "CF-Connecting-IP": "198.51.100.74", "User-Agent": "curl/8.9" } });
     expect(tagged.status).toBe(200);
     expect(plain.status).toBe(200);
     const a = (await tagged.json()) as Record<string, unknown>;

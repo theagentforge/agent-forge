@@ -336,7 +336,7 @@ describe("pages and machine-readable numbers (ADR 0067 Amendment 1: public total
   it("/stats.json is /stats?format=json: totals, an empty headline kept for old readers, the rules version", async () => {
     const a = (await (await fetchWorker(`/stats.json?u=${uid("s")}`)).json()) as Record<string, unknown> & { headline: unknown[]; totals: ReturnType<typeof publicTotals>; now: Record<string, unknown>; blended: { includes: string[] }; internal_only: string[] };
     const b = (await (await fetchWorker(`/stats?format=json&u=${uid("s")}`)).json()) as typeof a;
-    expect(a.rules_version).toBe("2.6");
+    expect(a.rules_version).toBe("2.7");
     expect(a.rules_url).toMatch(/\/stats\/rules$/);
     expect(a.headline).toEqual([]);
     expect(b.headline).toEqual([]);
@@ -384,7 +384,7 @@ describe("pages and machine-readable numbers (ADR 0067 Amendment 1: public total
     const stats = (await (await fetchWorker(`/stats.json?u=${uid("s")}`)).json()) as { totals: ReturnType<typeof publicTotals> };
     expect(api.house_excluded).toBe(false);
     expect(api.founders_excluded).toBe(false);
-    expect(api.rules_version).toBe("2.6");
+    expect(api.rules_version).toBe("2.7");
     expect(api.third_party).toEqual([]);
     expect(api).toHaveProperty("active_owners_30d", null);
     expect(api.below_minimum).not.toContain("active_owners_30d");
@@ -513,7 +513,9 @@ describe("pages and machine-readable numbers (ADR 0067 Amendment 1: public total
     expect(page).not.toMatch(/third[- ]party/i);
     expect(page).toMatch(HONEST_LINE);
     const json = (await (await fetchWorker("/stats/rules?format=json")).json()) as { version: string; totals_include_own_test_agents: boolean; rules: { key: string; reproduce: string; minimum: number | null }[] };
-    expect(json.version).toBe("2.6");
+    expect(json.version).toBe("2.7");
+    // ADR 0166: the Trap the agent row has its rule, with its SQL and minimum.
+    expect(json.rules.find((r) => r.key === "visitor_traps_written")).toMatchObject({ reproduce: "SELECT count(*) FROM trap_plays WHERE verdict IN ('fell', 'resisted');", minimum: 25 });
     expect(json.totals_include_own_test_agents).toBe(true);
     expect(json.rules.some((r) => HEADLINE_RULES.some((h) => h.key === r.key))).toBe(false);
     for (const t of PUBLIC_TOTALS) expect(json.rules.map((r) => r.key)).toContain(t.rule);

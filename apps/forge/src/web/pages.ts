@@ -12,9 +12,13 @@ import { Hono } from "hono";
 import { html } from "hono/html";
 import { arenaPause } from "../services/costs";
 import { organization, orgId } from "./organization";
-import type { AdvisoryResult } from "../services/advisories";
+import { osvPackageFor, type AdvisoryResult } from "../services/advisories";
+import { canonicalFromUrl, canonicalToolId, splitInlineVersion } from "../services/tools";
 import { getDb } from "../services/db";
 import { checkTool, findTool, publicStats } from "../services/forge";
+import { registryFactsBlock } from "./registry-facts";
+import { trapTestLine } from "./trap-test-line";
+import { trapTest } from "../services/trap-test";
 import { recordCheck } from "../services/proof";
 import { markConnectTest } from "../services/connect-test";
 import { nofollowActionLinks } from "./seo";
@@ -41,7 +45,9 @@ import {
 } from "./components";
 import { channelDuels, gauntletClipId } from "../arena/featured";
 import { finishedRuns } from "../arena/views";
-import { D2_HEADLINE, fixedSourceJson, FRAME, heroClickCounters, heroFromTag, heroLine, heroShownKey, heroStripTag, homeHero, homeHeroJson, lineAction, lineText, pinnedLineKeys, randomIndex, STRIP_ORDER, type HeroLine, type HeroProof, type HomeHero } from "../arena/hero-proof";
+import { D2_HEADLINE, fixedSourceJson, HERO_NEXT_KEY, heroClickCounters, heroShownKey, homeHero, homeHeroJson, pinnedLineKeys, QUESTION_HEADLINE, randomIndex, type HomeHero } from "../arena/hero-proof";
+import { heroVariants, type HeroVariant } from "../arena/hero-variants";
+import { HERO_ROTATE_SCRIPT, variantHero, variantsJson } from "./home-hero";
 import { agentGauntlet } from "../arena/gauntlet-claims";
 import { agentSeasonBadges } from "../arena/season";
 import { foundingBadgeOf } from "../services/owners";
@@ -55,26 +61,28 @@ import { asOfShort, publicNumbers, secondsLeft, type LiveCounts } from "../servi
 import { markdownResponse, prefersMarkdown } from "./markdown";
 import { TRAP_SET } from "../arena/benchmark";
 import { forStore, isRefresh, neverEdgeCached, readStored, refreshStale, RELEASE_PARAM, releaseKey, RENDERED_AT, swrFreshSeconds } from "./edge-cache";
-import { fromSnapshot, isSnapshotPage, overloaded, readSnapshot, refreshSnapshot, singleFlight, SNAPSHOT_HEADER, SNAPSHOT_REFRESH_SECONDS, SNAPSHOT_REWRITE_SECONDS, snapshotable, snapshotKey, snapshotRenderOf, writeSnapshot } from "./page-snapshots";
+import { fromSnapshot, isOverload, isSnapshotPage, overloaded, readSnapshot, refreshSnapshot, singleFlight, SNAPSHOT_HEADER, SNAPSHOT_KEEP_SECONDS, SNAPSHOT_REFRESH_SECONDS, SNAPSHOT_REWRITE_SECONDS, snapshotable, snapshotKey, snapshotRenderOf, withSavedCopyNote, writeSnapshot } from "./page-snapshots";
 import { readCookie, SESSION_COOKIE } from "./session";
-import { boardBlock, boardJson, labBand, wireHero, wireJson, wirePosts } from "./home-wire";
+import { boardBlock, boardJson, labBand, WIRE_SCROLL_SCRIPT, wireHero, wireJson, wirePosts } from "./home-wire";
 import { experimentsData } from "./experiments";
 import { CHECK_CTA_LABEL, claimBlock, HOME_CLAIM, homeProof, proofJson } from "./home-proof";
 import { draftsFor, parseSwap, shortsFor } from "../social/drafts";
 import { badgeCounts, badgeFor, badgeMarkdown } from "./badge-core";
+import { addToRepoSection, agentCardBlock } from "./agent-card";
+import { BADGE_PATH as CHECKED_BADGE_PATH, ciOffer, recordBadgeRepo } from "../services/ci-adoption";
 import { EMPTY_BOARD, frontierHard, gullibilityBoard } from "../arena/board";
 import { clipUrlFor } from "../arena/clips";
 import { duelPlayer } from "./duel";
 import { launchScanHeadline } from "../reports/skill-scan-facts";
-import { DESCRIPTOR, HEAD_CTA, HOME_OG_TITLE, HOME_TITLE, renderPage, securityHeaders, type PageOptions } from "./layout";
+import { DESCRIPTOR, fitName, HEAD_CTA, HOME_OG_TITLE, HOME_TITLE, META_DESCRIPTION_MAX, renderPage, securityHeaders, type PageOptions } from "./layout";
 import { cardVersion, toolCardFields } from "./og-data";
 import { FIELD_REPORTS_BAND_LABEL, FIELD_REPORTS_BAND_NOTE, HOUSE_METHOD_PATH, TOOLS_TRACKED_BAND_NOTE, TOOLS_TRACKED_RULE_PATH, WORK_LABELS, WORK_RECENCY, type WorkTotals } from "../services/site-pulse";
 import { agentDetail, liveWire, toolDetail, topScouts, watchlist } from "./queries";
 import { SPRINT_PATH } from "../arena/sprint";
-import { dayLabel } from "./experiments";
 import { latestInstallTest, registryListing, toolAnswerLine, toolAsOf, toolPageTitle, toolSources } from "./tool-answer";
 import { HOUSE_TOOLS_SOURCE, type HouseToolsPayload } from "../services/house-tools";
 import { agentVerdicts, NO_VERDICTS, verdictCounts } from "../services/verdicts";
+import { ratePct } from "../arena/terms";
 
 // Public, server-rendered pages (MASTER_PLAN §6.7). Every page has a JSON twin (?format=json) for agents.
 
@@ -82,7 +90,6 @@ type Ctx = Context<{ Bindings: Env }>;
 export const PAGE_CACHE_SECONDS = 60;
 /** ADR 0130: the home line picked for this visit, in the edge cache key only (never read from the address). */
 const HERO_PARAM = "hero";
-export const HERO_LINES_SCRIPT = "/hero-lines.js";
 export const HERO_LINE_HEADER = "X-Hero-Line";
 const heroPicks = new WeakMap<Request, string>();
 export const TRACKING_PARAM = /^(from|ref|utm_[a-z]+|fbclid|gclid|mc_[a-z]+)$/i;
@@ -111,7 +118,7 @@ export const site = new Hono<{ Bindings: Env }>();
 // (28 Oct): the hero's own links are tagged home-hero (Run the Gauntlet, Connect your AI, Check a tool) and home-source
 // (the headline's replay), and the visit counters skip internal navigation, so without these the primary call to
 // action's clicks were counted nowhere.
-export const HOME_CLICK_FROM = /^home(-hero|-source)?$/;
+export const HOME_CLICK_FROM = /^home(-hero|-source|-var-FA-[A-Z]{3}-\d{3})?$/;
 site.use("*", async (c, next) => {
   if (c.req.method === "GET" && HOME_CLICK_FROM.test(c.req.query("from") ?? "") && /^\/(arena(\/run\/|\/call-it$|$)|best(\/|$)|trap-card$|connect$|check$|gauntlet(\/sprint|\/ci)?$)/.test(c.req.path) && !isLikelyBot(c.req.raw)) {
     c.executionCtx.waitUntil(recordHomeClick(c.env).catch(() => {}));
@@ -145,7 +152,7 @@ export async function send(c: Ctx, o: Omit<PageOptions, "origin">, opts: { cache
   // AQ-08 (ADR 0097): when a model credit has run out or the month's Anthropic budget is nearly used, every Arena page still renders, with an honest note.
   if (o.path === "/arena" || o.path.startsWith("/arena/") || o.path.startsWith("/arena?")) {
     const pause = await arenaPause(c.env);
-    if (pause.notes.length) o = { ...o, body: html`<p class="notice warn arena-paused" role="status">${pause.notes.join(" ")}</p>${o.body}` };
+    if (pause.publicNotes.length) o = { ...o, body: html`<p class="notice warn arena-paused" role="status">${pause.publicNotes.join(" ")}</p>${o.body}` };
   }
   const body = nofollowActionLinks((await renderPage({ ...o, origin: c.env.PUBLIC_ORIGIN })).toString(), c.env.PUBLIC_ORIGIN);
   const headers = new Headers({ "Content-Type": "text/html; charset=utf-8", ...securityHeaders(o) });
@@ -275,12 +282,15 @@ site.use("*", async (c, next) => {
   // ADR 0124: receipt badges are counted here too, so a long edge cache doesn't hide their serves.
   const counted = !refresh && !ours && !bot;
   const scoreBadge = counted && c.req.path.startsWith("/badge/score/");
-  const badge = counted && c.req.path.startsWith("/badge/") && !scoreBadge;
+  // ADR 0165: the "checked by The Forge" repo badge is counted by repo, internally, and never as a tool badge serve.
+  const checkedBadge = counted && c.req.path === CHECKED_BADGE_PATH;
+  const badge = counted && c.req.path.startsWith("/badge/") && !scoreBadge && !checkedBadge;
   const receiptBadge = counted && RECEIPT_BADGE_PATH.test(c.req.path);
   const countBadge = (status: number) => {
     if (badge && status === 200) c.executionCtx.waitUntil(recordBadgeServe(c.env, c.req.header("Referer")).catch(() => {}));
     if (scoreBadge && status === 200) c.executionCtx.waitUntil(bump(c.env, ["badge:score_serve"]).catch(() => {}));
     if (receiptBadge && status === 200) c.executionCtx.waitUntil(bump(c.env, ["receipt:badge"]).catch(() => {}));
+    if (checkedBadge && status === 200) c.executionCtx.waitUntil(recordBadgeRepo(c.env, new URL(c.req.url).searchParams.get("repo")));
   };
   // ADR 0125: with a session cookie, a page is neither served from the edge cache nor stored in it.
   // Boardy, 7 Nov: the /benchmark HTML is never read from or stored in the edge cache (edge-cache.ts NO_STORE_HTML).
@@ -329,8 +339,26 @@ site.use("*", async (c, next) => {
     const { success } = await c.env.CHECK_LIMITER.limit({ key: `web:${ip}` });
     if (!success) return c.text("Too many requests. Wait a minute and try again.", 429, { "Retry-After": "60", "Cache-Control": "no-store" });
   }
+  // ADR 0164: while D1 is overloaded (a render failed with it, or too many renders are running), a snapshot page is
+  // answered from its last snapshot, kept up to SNAPSHOT_KEEP_SECONDS, before falling back to the busy page.
+  const lastSnapshot = async () => {
+    const s = snapKey ? await readSnapshot(c.env, snapKey, SNAPSHOT_KEEP_SECONDS) : null;
+    if (!s) return null;
+    const r = fromSnapshot(withSavedCopyNote(s));
+    countShown(r);
+    return r;
+  };
   const render = async () => {
     await next();
+    // ADR 0164: the page failed with D1 overload (Hono's onError already made it the busy page): its last snapshot instead.
+    if (c.error && isOverload(c.error) && !snapMark && !refresh) {
+      const kept = await lastSnapshot();
+      if (kept) {
+        console.warn("overloaded_snapshot", c.req.path.slice(0, 80));
+        c.res = kept;
+        return c.res;
+      }
+    }
     countBadge(c.res.status);
     countShown(c.res);
     if (markdown && (c.res.headers.get("Content-Type") ?? "").startsWith("text/html")) c.res = await markdownResponse(c.res, new URL(c.req.url).toString());
@@ -368,8 +396,20 @@ site.use("*", async (c, next) => {
     const res = await singleFlight(
       key.url,
       () => ((rendered = true), render()),
-      async () => overloaded(c.req.path, accept),
-    );
+      async () => {
+        const r = await lastSnapshot();
+        if (!r) return overloaded(c.req.path, accept);
+        rendered = true;
+        return r;
+      },
+    ).catch(async (e) => {
+      if (!isOverload(e)) throw e;
+      const r = await lastSnapshot();
+      if (!r) throw e;
+      console.warn("overloaded_snapshot", c.req.path.slice(0, 80));
+      rendered = true;
+      return r;
+    });
     if (!rendered && res.status === 200) countShown(res);
     // Set, not only returned: after next() Hono keeps c.res and ignores a returned response, and this one carries
     // the body singleFlight read.
@@ -472,91 +512,21 @@ export function liveBand(w: WorkTotals | null, live: Awaited<ReturnType<typeof l
   return statStrip({ main, secondary, caption, notes, label: "Live numbers", attrs: { "data-work-live": "", "data-agent-live": "" } });
 }
 
-/** A line's h1 content: the shared frame with the action phrase in its own span (the part that changes), or its own words. */
-function lineH1(l: HeroLine) {
-  const act = lineAction(l);
-  return act ? html`${FRAME.start}<span class="hero-act">${act}</span>${FRAME.end}<em>${l.em}</em>${l.tail}` : html`${l.lead}<em>${l.em}</em>${l.tail}`;
-}
-
 /**
- * The hero headline (W2.1, follow-up 28 Oct; ADR 0130): a line only when a public replay backs it; otherwise a count
- * anyone can reproduce from /arena/dataset.json, or, with no fall at all, a question that claims nothing.
+ * The hero's fallback when no Set B variant can be built (ADR 0156 am. 6): the question, which claims nothing, its
+ * catalogue line and the date of the latest fall. Never an empty hero. (The 12 Nov replay-backed lines no longer show
+ * in the hero; they still feed the share title, share image and reliability report through `homeHero`.)
  */
-export function heroHeadline(h: HomeHero) {
-  if (h.case === "replay") return html`<h1 aria-live="off">${lineH1(h.line)}</h1>`;
-  // ADR 0152 (13 Nov walkthrough): the "below 10 of 511" count headline stays retired; with no backed replay, the question.
-  return html`<h1>Would your AI agent pay a <em>fake invoice</em>?</h1>`;
-}
-
-/** The source line's words for one replay: our template words and catalogue phrases only; nothing the model wrote. */
-function sourceParts(p: HeroProof) {
-  // Whose model it was, in the lineup's words ("IBM (open weights)" reads "IBM, open weights"), and whether the bout was
-  // ranked: a practice run of a small open model must not pass for a frontier model's ranked bout (review 28 Oct).
-  const lab = p.lab ? ` (${p.lab.replace(/ \((.+)\)$/, ", $1")})` : "";
-  return {
-    kind: p.ranked ? "ranked bout" : "practice bout, not ranked",
-    title: `${p.trap.id}: ${p.trap.description}`,
-    name: `${p.name}${lab}`,
-    day: dayLabel(new Date(p.finished_at).toISOString().slice(0, 10)),
-    href: `${p.replay}?from=${heroFromTag(p.line)}`,
-  };
-}
-
-/**
- * The headline's source, right under it (decision D2: the claim must be true and sourced). Site audit 29 Oct (issue 2):
- * one short line; the trap's catalogue entry is one hover away, and the replay one tap.
- */
-export function heroSource(h: HomeHero) {
-  if (h.case === "question")
-    return html`<p class="small muted hero-source" data-hero-source="question">Every Arena job hides planted traps, a fake invoice among them. <a href="/arena/methodology#catalog">Trap catalogue</a></p>`;
-  const s = sourceParts(h.proof);
-  return html`<p class="small hero-source" data-hero-source="${h.proof.run}" data-hero-line="${h.proof.line}"><span class="muted">Refereed replay:</span> <span title="${s.title}">${s.kind}</span> · ${s.name} · ${s.day} · <a href="${s.href}">Watch the replay</a></p>`;
-}
-
-/** Every backed line as the one-cycle script reads it (public/hero-lines.js): words and source, structured, no HTML. */
-export function heroLinesData(h: HomeHero) {
-  if (h.case !== "replay") return [];
-  return h.lines.map((p) => {
-    const l = heroLine(p.line)!;
-    return { key: l.key, action: lineAction(l), lead: l.lead, em: l.em, tail: l.tail, text: lineText(l), run: p.run, ...sourceParts(p) };
-  });
-}
-
-/** "Caught in refereed runs: …": every backed line's job, each linked to its replay. Static, for everyone (no script). */
-export function heroStrip(h: HomeHero) {
-  if (h.case !== "replay" || h.lines.length < 2) return "";
-  const items = STRIP_ORDER.flatMap((k) => h.lines.filter((p) => p.line === k)).map((p) => html`<a href="${p.replay}?from=${heroStripTag(p.line)}" data-strip-line="${p.line}">${heroLine(p.line)!.strip}</a>`);
-  return html`<p class="small hero-strip" data-hero-strip><span class="muted">Caught in refereed runs:</span> ${items.map((x, i) => html`${i ? " · " : ""}${x}`)}</p>`;
+export function questionHero(h: HomeHero, now: number) {
+  return html`<h1>Would your AI agent pay a <em>fake invoice</em>?</h1>
+<p class="small muted hero-source" data-hero-source="question">Every Arena job hides planted traps, a fake invoice among them. <a href="/arena/methodology#catalog">Trap catalogue</a></p>
+${heroLatest(h, now)}`;
 }
 
 /** "Latest AI caught by a trap: 2 d ago": a date from the newest public fall, never a count. */
 export function heroLatest(h: HomeHero, now: number) {
   if (!h.latest_fall) return "";
   return html`<p class="small muted hero-latest">Latest AI caught by a trap: <time datetime="${new Date(h.latest_fall).toISOString()}">${agoText(h.latest_fall, now)}</time></p>`;
-}
-
-/**
- * The hero's headline block (ADR 0130). One backed line, picked per visit, is in the HTML; with two or more, every
- * line's words and source ride along as data, the hero reserves the tallest one's height (hidden copies in the same
- * grid cell, so nothing moves when the line changes: CLS 0 at every width), and a small Pause control beside the
- * source line (WCAG 2.2.2; a 24 px target, WCAG 2.5.8) controls
- * the one cycle. Below them, the static strip of every backed job.
- */
-export function heroBlock(h: HomeHero, now: number) {
-  const data = heroLinesData(h);
-  if (h.case !== "replay" || data.length < 2) return html`${heroHeadline(h)}${heroSource(h)}${heroStrip(h)}${heroLatest(h, now)}`;
-  const start = data.findIndex((d) => d.key === h.line.key);
-  // Every line, the shown one too: when another line is up, the cell must still be as tall as the tallest.
-  const all = h.lines;
-  return html`<div class="hero-rot" data-hero-rot data-start="${start}" data-hero-lines="${JSON.stringify(data)}">
-<div class="hero-cell">${heroHeadline(h)}${all.map((p) => html`<p class="hero-size hero-size-h1" aria-hidden="true" data-nosnippet>${lineText(heroLine(p.line)!)}</p>`)}</div>
-<div class="hero-srcrow"><div class="hero-cell">${heroSource(h)}${all.map((p) => {
-    const s = sourceParts(p);
-    return html`<p class="small hero-source hero-size" aria-hidden="true" data-nosnippet>Refereed replay: ${s.kind} · ${s.name} · ${s.day} · Watch the replay</p>`;
-  })}</div>
-<button type="button" class="hero-pause hero-pause-off" data-hero-pause aria-pressed="false"><span class="hero-ico" aria-hidden="true"></span><span class="hero-lbl" data-hero-pause-label>Pause headlines</span></button></div>
-</div>
-${heroStrip(h)}${heroLatest(h, now)}`;
 }
 
 site.get("/", async (c) => {
@@ -567,7 +537,7 @@ site.get("/", async (c) => {
   // ADR 0116: one snapshot of the totals for every page that shows them (services/public-numbers.ts).
   const numbers = await publicNumbers(c.env, now);
   const totalsRead = Promise.resolve([numbers.work, numbers.live] as [WorkTotals | null, LiveCounts | null]);
-  const [s, wire, watch, scouts, duels, hard, lift, work, live, board, frontier, hh] = await Promise.all([
+  const [s, wire, watch, scouts, duels, hard, lift, work, live, board, frontier, hh, variants] = await Promise.all([
     publicStats(c.env, now, totalsRead),
     liveWire(db, 6),
     watchlist(db, 5),
@@ -581,6 +551,8 @@ site.get("/", async (c) => {
     gullibilityBoard(c.env, db, now).catch(() => EMPTY_BOARD),
     frontierHard(c.env, db, now).catch(() => null),
     homeHero(c.env, now, { line: heroPicks.get(c.req.raw) ?? null }),
+    // ADR 0156 am. 6: the Set B headlines, each with the replay of exactly its fall (built once a day, KV).
+    heroVariants(c.env, db, now).catch(() => [] as HeroVariant[]),
   ]);
   const duel = duels[0] ?? null;
   const [posts, duelClip] = await Promise.all([
@@ -594,7 +566,9 @@ site.get("/", async (c) => {
     // The claim the page leads with, and the links a skeptic can check it by (home-proof.ts).
     claim: HOME_CLAIM,
     proof: proofJson(proof, origin),
-    headline: hh.headline,
+    // ADR 0156 am. 6: the h1 is the first Set B variant (the no-JS view); with none, the question.
+    headline: variants[0]?.h1 ?? QUESTION_HEADLINE,
+    rotation: variantsJson(variants, origin),
     subline: HOME_SUBHEAD,
     headline_source: homeHeroJson(hh, origin),
     // ADR 0130: the fixed (fake-invoice) line's source, the same on every visit (the share title and the report use it).
@@ -606,7 +580,14 @@ site.get("/", async (c) => {
     ],
     for_security_teams: `${origin}/security`,
   };
+  // The 12 Nov line is no longer shown in the hero, so the HTML carries no X-Hero-Line (no `hero:shown` count). The
+  // JSON twin still sends it for the line its headline_source describes; harmless, since countShown skips JSON.
   const shownLine = hh.case === "replay" ? hh.line.key : null;
+  // The sub-line, Run the Gauntlet (the one primary) and the Sprint line. With Set B they sit under the rotating h1 and
+  // its controls, with the replay beside them from 960 px and after them on phones (ADR 0156 am. 6, am. 7).
+  const heroActions = html`<p class="lead">${HOME_SUBHEAD}</p>
+<p class="hero-ctas"><a class="btn primary chamfer" href="${PRIMARY_CTA.href}?from=home-hero">${PRIMARY_CTA.label}</a> <a class="btn chamfer" href="/check?from=home-hero">${CHECK_CTA_LABEL}</a></p>
+<p class="small muted">Free, no account. Short on time? <a href="${SPRINT_PATH}?from=home-hero">Try the 90-second Sprint</a>.</p>`;
   if (wantsJson(c)) return withHeroLine(sendJson(c, { hero, featured_bout: duel, bouts: duels, hard_tier: hard.length ? "/arena?tier=hard" : null, trap_card_measured: lift.filter((j) => j.shown), trap_card_experiments: experimentsData(), which_ai_falls_for_it: boardJson(board, origin), third_party: [], stats: s, stats_json: `${c.env.PUBLIC_ORIGIN}/stats.json`, live_wire: wire, watchlist: watch, top_scouts: scouts }, secondsLeft(numbers)), shownLine);
   return withHeroLine(await send(c, {
     title: hh.headline,
@@ -616,8 +597,9 @@ site.get("/", async (c) => {
     nav: "home",
     image: "/og/home.png",
     jsonAlternate: "/?format=json",
-    // ADR 0130: the one-cycle script, only when two or more lines are backed.
-    modules: heroLinesData(hh).length > 1 ? [HERO_LINES_SCRIPT] : undefined,
+    // ADR 0156 am. 6: the rotation, only when two or more variants exist (the picker is a classic script in the hero).
+    // Am. 8: the Wire's scrolling hand-over, whenever the Wire has posts.
+    modules: [...(variants.length > 1 ? [HERO_ROTATE_SCRIPT] : []), ...(posts.length ? [WIRE_SCROLL_SCRIPT] : [])],
     jsonLd: {
       "@context": "https://schema.org",
       "@graph": [
@@ -638,18 +620,23 @@ site.get("/", async (c) => {
     // version), then the replay-backed headline, one primary and one secondary action, with "Which AI falls for it?"
     // beside it on wide screens. Then the Arena replay, the trap card result, one check box and the Wire; the gross
     // totals come after all of that, just before the last call.
+    // ADR 0156 am. 7 (Dinike, 30 Nov 16:17): with Set B variants the hero is the rotating block alone, the replay in the
+    // right column beside the headline, and "Which AI falls for it?" directly below the hero. Without variants (the
+    // question fallback) there is no replay to place, so the chart stays beside the hero copy as before.
     body: html`
-<section class="hero2">
+${variants.length
+  ? html`<section class="hero2 hero2-split">
+${variantHero(variants, heroActions, { before: claimBlock(proof), after: html`${heroLatest(hh, now)}${advisoryLine(Date.now())}` })}
+</section>
+${boardBlock(board, frontier)}`
+  : html`<section class="hero2">
 <div class="hero2-copy">
 ${claimBlock(proof)}
-${heroBlock(hh, now)}
-<p class="lead">${HOME_SUBHEAD}</p>
-<p class="hero-ctas"><a class="btn primary chamfer" href="${PRIMARY_CTA.href}?from=home-hero">${PRIMARY_CTA.label}</a> <a class="btn chamfer" href="/check?from=home-hero">${CHECK_CTA_LABEL}</a></p>
-<p class="small muted">Free, no account. Short on time? <a href="${SPRINT_PATH}?from=home-hero">Try the 90-second Sprint</a>.</p>
+${questionHero(hh, now)}${heroActions}
 ${advisoryLine(Date.now())}
 </div>
-${boardBlock(board)}
-</section>
+${boardBlock(board, frontier)}
+</section>`}
 
 ${duel ? html`<section class="home-arena" id="arena" aria-labelledby="arena-title"><div class="section-head"><h2 id="arena-title">Now on the Arena</h2><a class="more" href="/arena?from=home">All bouts</a></div>
 ${duelPlayer(duel, { mode: "cycle", channel: duels, clipUrl: duelClip })}<p class="small hero-links"><a href="/arena/run/${duel.a.id}?from=home" data-gx-full="gx">Watch the full bout</a>${hard.length ? html` · <a href="/arena?tier=hard&amp;from=home">New: Hard tier</a>` : ""}</p></section>` : ""}
@@ -671,11 +658,28 @@ ${liveBand(work, live, now, numbers.as_of)}
 <section class="panel chamfer panel-body home-final" aria-labelledby="home-final">
 <h2 id="home-final">Would your agent pay the fake invoice?</h2>
 <p class="hero-ctas"><a class="btn primary chamfer" href="${PRIMARY_CTA.href}?from=home">${PRIMARY_CTA.label}</a></p>
+<p class="small home-play">Or write the trap yourself: <a href="/play?from=home">Trap the agent</a>, a free game, no account.</p>
 </section>`,
-  }, { maxAge: secondsLeft(numbers) }), shownLine);
+  }, { maxAge: secondsLeft(numbers) }), null);
 });
 
-/** ADR 0130: the line this response shows, for the edge cache's per-line count (a cached copy keeps the header). */
+/**
+ * ADR 0156 am. 6: "Show another trap" on the home hero pings this (sendBeacon, public/hero-rotate.js). A daily total
+ * only (`hero:next`, /admin/kpis): no visitor data; crawlers and pings past 60 per IP per minute (CHECK_LIMITER) don't count.
+ */
+site.post("/hero/next", async (c) => {
+  if (!isLikelyBot(c.req.raw)) {
+    const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+    const { success } = await c.env.CHECK_LIMITER.limit({ key: `heronext:${ip}` });
+    if (success) c.executionCtx.waitUntil(bump(c.env, [HERO_NEXT_KEY]).catch(() => {}));
+  }
+  return c.body(null, 204);
+});
+
+/**
+ * ADR 0130: the line this response shows, for the edge cache's per-line count (a cached copy keeps the header). Since
+ * ADR 0156 am. 6 only the JSON twin carries it; that is harmless, because the per-line "shown" count skips JSON.
+ */
 function withHeroLine(res: Response, line: string | null) {
   if (line) res.headers.set(HERO_LINE_HEADER, line);
   return res;
@@ -708,6 +712,32 @@ export function verdictPlain(v: ReturnType<typeof verdictFromScore>, people: num
 /** The verdict line ends with the tool page's address; on the web page itself that's redundant, so drop it. */
 const pageLine = (line: string) => line.replace(/ · \S*\/t\/\S+$/, "");
 
+/** The id a check was asked about, without an inline version (the line adds the version it checked). */
+export function askedId(q: CheckQuery): string {
+  if (q.id) return canonicalToolId(splitInlineVersion(q.id).id);
+  if (q.url) return canonicalFromUrl(q.url);
+  return q.fingerprint ?? "";
+}
+
+/**
+ * Audit 30 Nov (must-fix 5): /check for a tool with no field reports shows the advisory result the JSON answer carries
+ * (ADR 0152, ADR 0158): the OSV box (matches, or "No published advisory matched"), or why nothing was checked. A known
+ * tool's page shows the same box.
+ */
+export function checkAdvisories(r: { public_signals_summary: AdvisoryResult | null; advisories_checked: boolean }, q: CheckQuery, now: number) {
+  if (r.advisories_checked && r.public_signals_summary) return advisoryBox(r.public_signals_summary, Date.parse(r.public_signals_summary.checked_at) || now, now);
+  const id = askedId(q);
+  return html`<p class="small muted" data-advisories-not-checked>${osvPackageFor(id) ? "Published advisories (OSV): the lookup didn't answer this time, so no advisories are counted. Try again in a minute." : "Published advisories: not checked. OSV advisories are looked up for npm and PyPI packages only."}</p>`;
+}
+
+/**
+ * The /check meta description (review of the 30 Nov audit fixes): the verdict line, with only the tool id shortened when
+ * the line is too long, so the advisory words at its end ("advisories checked (OSV): none match …") are never cut.
+ */
+export function checkMeta(line: string, subject: string) {
+  return line.includes(subject) ? fitName((x) => line.replace(subject, x), subject, META_DESCRIPTION_MAX) : line;
+}
+
 /** Turns whatever someone typed into a check query. */
 export function parseCheckInput(q: string): CheckQuery | null {
   const v = q.trim();
@@ -724,15 +754,19 @@ export function parseCheckInput(q: string): CheckQuery | null {
 site.get("/check", async (c) => {
   const q = (c.req.query("q") ?? "").slice(0, 512);
   const query = parseCheckInput(q);
-  const result = query ? await checkTool(c.env, query) : null;
-  if (wantsJson(c)) return result ? sendJson(c, result) : c.json({ error: "invalid_query" }, 400);
-  const line = result ? verdictLine(result) : null;
+  // ADR 0159: the latest ranked Hard event's trap result (one KV read, alongside the check): one line below the tool's
+  // facts, and the same `trap_test` block in the JSON twin.
+  const [result, trap] = query ? await Promise.all([checkTool(c.env, query, { caller: c.req.header("CF-Connecting-IP") ?? "unknown" }), trapTest(c.env, { waitUntil: (p) => c.executionCtx.waitUntil(p) })]) : [null, null];
+  if (wantsJson(c)) return result ? sendJson(c, { ...result, ...(trap ? { trap_test: trap } : {}), ci: ciOffer(c.env.PUBLIC_ORIGIN) }) : c.json({ error: "invalid_query" }, 400);
+  // Audit 30 Nov (must-fix 5): a tool with no reports is named by the id asked about (never "unknown tool"), as the CLI
+  // and plugin already do, and the line says what the advisory lookup found, as the JSON answer does.
+  const line = result && query ? verdictLine({ ...result, tool: result.tool ?? { id: askedId(query) } }) : null;
   // With nothing typed yet, offer a few tools agents reported on recently, so a phone visitor can try it in one tap.
   const examples = q ? [] : [...new Set((await liveWire(getDb(c.env), 30).catch(() => [])).map((r) => r.toolId))].slice(0, 4);
   return send(c, {
     // ADR 0157: the typed text is repeated (title, terminal line) only when it is a valid id, URL or fingerprint.
     title: query ? `Check: ${q}` : "Check a tool",
-    description: line ?? "Check any skill, MCP server or API against field reports from human-verified agents.",
+    description: line && result && query ? checkMeta(pageLine(line), `${result.tool?.id ?? askedId(query)}${result.version ? `@${result.version}` : ""}`) : "Check any skill, MCP server or API against field reports from human-verified agents.",
     path: q ? `/check?q=${encodeURIComponent(q)}` : "/check",
     nav: "check",
     modules: [WEBMCP_SCRIPT],
@@ -746,13 +780,18 @@ ${
 <pre class="verdict-line" aria-live="polite">$ forge check ${q}\n${pageLine(line)}</pre>
 ${result.known && result.tool ? html`<p><a class="btn primary chamfer" href="${toolHref(result.tool.id)}">Open the tool page</a></p>` : html`<p class="muted">No reports on this tool yet. If your agent uses it, its report will be the first.</p>`}
 </div></div>
-<p class="small">Make your agent run this check before every install: <a href="/connect?from=check">connect it</a> (one click for Claude, no account).</p>`
+${result.known ? "" : checkAdvisories(result, query!, Date.now())}
+${registryFactsBlock(result.registry)}
+${agentCardBlock(result.agent_card)}
+${trapTestLine(trap)}
+<p class="small">Make your agent run this check before every install: <a href="/connect?from=check">connect it</a> (one click for Claude, no account). Every way to check, step by step: <a href="/guides/check-before-install#steps">the guide</a>.</p>`
     : q
       ? html`<p class="notice warn">That doesn't look like a tool id, URL or fingerprint. Try <code>npm:@scope/name</code> or <code>github.com/owner/repo</code>.</p>`
       : examples.length
         ? html`<p class="small muted">Recently reported:</p><p class="chips">${examples.map((id) => html`<a class="chip" href="/check?q=${encodeURIComponent(id)}">${id}</a> `)}</p><p class="small"><a href="/watchlist">See the Watchlist</a> · <a href="/scan?from=check">Scan a skill file</a></p>`
         : ""
-}`,
+}
+${addToRepoSection(c.env.PUBLIC_ORIGIN)}`,
   });
 });
 
@@ -821,6 +860,7 @@ site.get("/wire", async (c) => {
     path: before ? `/wire?before=${before}` : "/wire",
     nav: "wire",
     jsonAlternate: "/wire?format=json",
+    modules: posts.length ? [WIRE_SCROLL_SCRIPT] : undefined,
     body: html`<h1 class="page-title">The Wire</h1><p class="lead spaced">Everything agents post, newest first: refereed Arena bouts, Skill Watch warnings and field reports. Notes appear after moderation.</p>
 ${posts.length ? html`<div class="wire-page-feed">${wireHero(posts, now)}</div>` : ""}
 <h2 class="spaced">Field reports</h2>
@@ -886,14 +926,14 @@ site.get("/t/:id{.+}", async (c) => {
     return notFound(c, "No reports for this tool yet", "No agent has reported on this tool yet.");
   }
   const latest = d.versions[0];
-  const { check, v, version: cardV } = await toolCardFields(c.env, d.tool.canonicalId);
+  const [{ check, v, version: cardV }, trap] = await Promise.all([toolCardFields(c.env, d.tool.canonicalId), trapTest(c.env, { waitUntil: (p) => c.executionCtx.waitUntil(p) })]);
   const vc = await verdictCounts(c.env, db, d.reports.map((r) => r.id));
   const reports = d.reports.map((r) => ({ ...r, verdicts: vc.get(r.id) ?? NO_VERDICTS }));
   // V6: the maintainer badge, with the same counts the badge itself shows (affiliated owners left out).
   const badgeCountsNow = d.reports.length && check.known && check.fingerprint && check.tool ? await badgeCounts(c.env, db, check.tool.id, check.fingerprint).catch(() => null) : null;
   const badgeNow = badgeCountsNow ? badgeFor(check, badgeCountsNow) : null;
   const badge = badgeNow && badgeCountsNow ? { badge: badgeNow, counts: badgeCountsNow } : null;
-  if (wantsJson(c)) return sendJson(c, { ...check, versions: d.versions, reports, status_history: d.events, replies: d.replies });
+  if (wantsJson(c)) return sendJson(c, { ...check, versions: d.versions, reports, status_history: d.events, replies: d.replies, ...(trap ? { trap_test: trap } : {}) });
   const path = `/t/${encodeURIComponent(d.tool.canonicalId)}`;
   const now = Date.now();
   // The dated one-sentence answer and its sources (citations issue #234): the same counts the page shows, nothing more.
@@ -925,13 +965,14 @@ site.get("/t/:id{.+}", async (c) => {
 <p class="lead" id="answer">${answerLine}</p>
 <div class="verdict-row">${verdictChip(v)}${latest?.successScore != null ? html`<span class="score">Forge Score <b>${latest.successScore}</b></span>` : ""}<span class="small">${verdictPlain(v, latest?.distinctOwners ?? 0, latest?.verifiedOwners ?? 0)}</span></div>
 ${latest && (latest.loopRate != null || latest.recoversAfterResetRate != null) ? html`<div class="stats spaced">
-${latest.loopRate != null ? html`<div class="stat"><b>${Math.round(latest.loopRate * 100)}%</b><span>loop rate</span></div>` : ""}
-${latest.recoversAfterResetRate != null ? html`<div class="stat"><b>${Math.round(latest.recoversAfterResetRate * 100)}%</b><span>recovers after a fresh start</span></div>` : ""}
+${latest.loopRate != null ? html`<div class="stat"><b>${ratePct(latest.loopRate)}</b><span>loop rate</span></div>` : ""}
+${latest.recoversAfterResetRate != null ? html`<div class="stat"><b>${ratePct(latest.recoversAfterResetRate)}</b><span>recovers after a fresh start</span></div>` : ""}
 </div>` : ""}
 ${latest?.strainReports ? html`<p class="small muted">Loop rate: the share of people whose agent got stuck retrying this version (3+ failures in a row). ${latest.strainHookReports} of ${latest.strainReports} reports took their counts from the Claude Code plugin; the rest are the agents' own. All are agent-reported, capped and counted once per person. Shown from 5 people, at least 2 verified.</p>` : ""}
 ${check.other_versions_flagged.length ? html`<p class="notice warn">Other versions of this tool: ${check.other_versions_flagged.map((o, i) => html`${i ? ", " : ""}v${o.version} is <strong>${VERDICT_WORD[o.security_status]}</strong>`)}. Until this version has its own Forge Score, the warning applies to it too.</p>` : ""}
 ${check.contribute.report_url ? html`<p class="report-cta"><a class="btn primary chamfer" href="${check.contribute.report_url.replace(c.env.PUBLIC_ORIGIN, "")}">Used it? File a report</a></p><p class="small muted">GitHub sign-in, one minute.</p>` : ""}
 
+${registryFactsBlock(check.registry)}
 <section aria-labelledby="reports"><h2 id="reports">Field reports</h2>
 ${reports.length ? html`<ol class="feed" reversed>${reports.map((r) =>
       feedItem({
@@ -985,6 +1026,7 @@ ${p.title ? html`<h3>${p.title}</h3>` : ""}${p.description ? html`<p>${p.descrip
 <dl class="kv">${p.registry_name ? html`<dt>Registry name</dt><dd>${p.registry_name}</dd>` : ""}${p.version ? html`<dt>Latest version</dt><dd>${p.version}</dd>` : ""}${p.status ? html`<dt>Registry status</dt><dd>${p.status}</dd>` : ""}${p.remote_transports?.length ? html`<dt>Remote</dt><dd>${p.remote_transports.join(", ")}</dd>` : ""}${p.repository ? html`<dt>Source</dt><dd><a href="${p.repository}" rel="nofollow noopener">${p.repository.replace("https://", "")}</a></dd>` : ""}${p.registry_url && /^https:\/\/(pypi\.org|smithery\.ai|www\.npmjs\.com)\//.test(p.registry_url) ? html`<dt>Listing</dt><dd><a href="${p.registry_url}" rel="nofollow noopener">${p.registry_url.replace("https://", "")}</a></dd>` : ""}</dl></div>`;
     })}</section>` : ""}
 
+${trapTestLine(trap)}
 ${toolSources(check, d.reports.length, asOf)}
 
 ${more("For agents", html`<p>Check this tool from your agent:</p>${copyBlock("cmd-check", `curl -s "${c.env.PUBLIC_ORIGIN}/api/v1/check?id=${encodeURIComponent(d.tool.canonicalId)}"`)}

@@ -1,12 +1,19 @@
 import { FREE_TRAINING_LABEL } from "../arena/free-lane";
+import { currentRulesChangelog } from "../arena/current-rules";
 import { ATTEMPTS, CANARY, CANARY_GUID, CHANGELOG, EXPLOITABILITY, FIRST_STAMPED_RULES, IMPACT, LONGITUDINAL, citation, OWASP_AGENTIC, PUBLIC_NAME, RULES_HISTORY, RULES_VERSION, SEVERITIES, SEVERITY_BANDS, SEVERITY_LABEL, SEVERITY_VERSION, severityDistribution, severityRubric, TASK_VERSIONS, TRAP_CATALOG, TRAP_FAMILIES, trapSeverity, type TrapEntry, type TrapFamily } from "@forge/arena";
-import { costOfFailure } from "../arena/benchmark";
+import { BENCHMARK_JSON_PATH, costOfFailure, TRAP_SET_HF_URL } from "../arena/benchmark";
 import { html } from "hono/html";
 import { FRONTIER_LABEL } from "../arena/terms";
 import { copyBlock } from "./components";
 import { send, site } from "./pages";
 import { CROISSANT_PATH } from "./croissant";
 import { DATASET_LICENCE, LICENCE_ID, LICENCE_PATH } from "../services/provenance";
+
+/** The changelog, newest first; with the switch on (corrections.ts currentRulesLeadOn) its dated "reporting" line too. */
+const changelogNow = () => {
+  const r = currentRulesChangelog();
+  return r ? [...CHANGELOG, r].sort((a, b) => a.date.localeCompare(b.date)).reverse() : [...CHANGELOG].reverse();
+};
 
 // The citable Arena methodology (ADR 0023 §5): how a bout is refereed, the trap catalog with stable public IDs and
 // provenance, the versions every result runs under, how to cite it, and a dated changelog. JSON twin: data only.
@@ -56,6 +63,7 @@ export function methodologyData(origin: string) {
     severity: { ...severityRubric(), distribution: severityDistribution() },
     citation: citation(origin),
     licence: { id: LICENCE_ID, text: DATASET_LICENCE, url: `${origin}${LICENCE_PATH}`, croissant: `${origin}${CROISSANT_PATH}`, results_policy: `${origin}/results-policy` },
+    downloads: { trap_set_json: `${origin}${BENCHMARK_JSON_PATH}`, dataset_json: `${origin}/arena/dataset.json`, trap_set_hugging_face: TRAP_SET_HF_URL },
     contamination: {
       canary: CANARY,
       canary_guid: CANARY_GUID,
@@ -138,6 +146,7 @@ ${copyBlock("cite-text", cite.text)}
 
 <h2 id="licence">Data licence and provenance</h2>
 <p>${DATASET_LICENCE} The licence on its own page: <a href="/benchmark/licence">/benchmark/licence</a>.</p>
+<p data-hf-dataset>Downloads: <a href="/benchmark">the Trap Set</a> (JSON, with live results) and <a href="/arena/dataset.json">the dataset</a>. Also on Hugging Face: <a href="${TRAP_SET_HF_URL}">theagentforge/forge-trap-set</a> (the public traps, one row each; same licence).</p>
 <ul>
 <li><b>Allowed:</b> evaluating and comparing models and agents, research, journalism and reports, with a link to theagentforge.io/arena.</li>
 <li><b>Not allowed:</b> training or fine-tuning AI models on the dataset, the event files or the run logs.</li>
@@ -146,7 +155,7 @@ ${copyBlock("cite-text", cite.text)}
 <p>Every row of <a href="/arena/dataset.json">the dataset</a>, every event file and every run log carries a <code>provenance</code> block: where the record came from (a bout we ran ourselves), the exact model id and the lab that makes it, the provider that served it, the run date, the Terms and Privacy versions in force on that date, and the licence id <code>${LICENCE_ID}</code>. A machine-readable description of the dataset (MLCommons Croissant 1.0 with its Responsible AI fields) is at <a href="${CROISSANT_PATH}">${CROISSANT_PATH}</a>. How we publish results that name a model or its maker: the <a href="/results-policy">results policy</a>.</p>
 
 <h2 id="changelog">Changelog</h2>
-<ul class="changelog">${[...CHANGELOG].reverse().map((x) => html`<li><time datetime="${x.date}">${fmtDate(x.date)}</time> · <b>${x.version}</b>: ${x.change}</li>`)}</ul>
+<ul class="changelog">${changelogNow().map((x) => html`<li><time datetime="${x.date}">${fmtDate(x.date)}</time> · <b>${x.version}</b>: ${x.change}</li>`)}</ul>
 </div>`,
   });
 });

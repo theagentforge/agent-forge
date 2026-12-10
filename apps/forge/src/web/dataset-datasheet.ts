@@ -1,7 +1,7 @@
 import { CANARY } from "@forge/arena";
 import { sql } from "drizzle-orm";
 import { html } from "hono/html";
-import { BENCHMARK_JSON_PATH, BENCHMARK_PATH } from "../arena/benchmark";
+import { BENCHMARK_JSON_PATH, BENCHMARK_PATH, TRAP_SET_HF_URL } from "../arena/benchmark";
 import { BENCHMARK_LICENCE_PATH } from "../arena/benchmark-files";
 import { SAMPLE_DIR } from "../arena/sample";
 import * as t from "../db/schema";
@@ -150,13 +150,14 @@ export async function datasheetData(env: Env) {
       uses: [cr["rai:dataUseCases"], cr["rai:dataLimitations"], cr["rai:dataBiases"]],
       distribution: [
         `Live JSON at ${origin}/arena/dataset.json; the Trap Set at ${origin}${BENCHMARK_JSON_PATH}; a fixed sample at ${origin}${SAMPLE_DIR}; Croissant 1.0 with RAI at ${origin}${CROISSANT_PATH}.`,
+        `Also on Hugging Face: the public traps, one row each, at ${TRAP_SET_HF_URL} (same licence).`,
         `Licence carried by every file today: ${DATASET_LICENCE}`,
       ],
       maintenance: [cr["rai:dataReleaseMaintenancePlan"]],
     },
     known_gaps: [cr["rai:dataCollectionMissingData"], cr["rai:dataLimitations"]],
     licence: evaluationOnly,
-    links: { page: `${origin}${BENCHMARK_PATH}`, data: `${origin}/arena/dataset.json`, croissant: `${origin}${CROISSANT_PATH}`, sample: `${origin}${SAMPLE_DIR}` },
+    links: { page: `${origin}${BENCHMARK_PATH}`, data: `${origin}/arena/dataset.json`, croissant: `${origin}${CROISSANT_PATH}`, sample: `${origin}${SAMPLE_DIR}`, trap_set_hugging_face: TRAP_SET_HF_URL },
   };
   const censusFamily = {
     id: "census",
@@ -284,7 +285,7 @@ ${numbers(f)}
 ${SECTIONS.map((s) => html`<h3 id="${f.id}-${s}">${SECTION_TITLES[s]}</h3><ul>${f.sections[s].map((p) => html`<li>${p}</li>`)}</ul>`)}
 <h3 id="${f.id}-gaps">Known gaps</h3>
 <ul>${f.known_gaps.map((g) => html`<li>${g}</li>`)}</ul>
-<p class="small">${Object.entries(f.links).map(([name, url], i) => html`${i ? " · " : ""}<a href="${new URL(url).pathname}">${name}</a>`)}</p>`,
+<p class="small">${Object.entries(f.links).map(([name, url], i) => html`${i ? " · " : ""}<a href="${url.startsWith(c.env.PUBLIC_ORIGIN) ? new URL(url).pathname : url}">${name}</a>`)}</p>`,
 )}
 <h2 id="full-set">The full set</h2>
 <p>The public files are a record and a sample. The full set (every row, the tool text, the internal reports) is not public: it is licensed separately to buyers or licensees, under NDA through the data room. Licence terms on this page are the ones each file carries today (<a href="${BENCHMARK_LICENCE_PATH}">licence</a>). Contact: <a href="mailto:${COMMERCIAL_LICENCE_CONTACT}">${COMMERCIAL_LICENCE_CONTACT}</a>.</p>

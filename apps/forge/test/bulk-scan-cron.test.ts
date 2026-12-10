@@ -136,10 +136,11 @@ describe("switch", () => {
     expect(fiveMin.length).toBeGreaterThan(100);
     expect(fiveMin).not.toContain("bulkScanTick(env)");
     expect(src).toContain("const bulkScan = bulkScanTick(env)");
-    expect(src).toContain("await bulkScan;");
-    // Awaited in a finally, so a throw in the work before it (Moltbook replies) can't cut the slice off unsaved.
-    expect(src).toMatch(/\} finally \{\s*await bulkScan;\s*\}/);
-    const tail = src.slice(src.indexOf("const bulkScan = bulkScanTick(env)"), src.indexOf("await bulkScan;"));
+    // ADR 0164: the handler ends with finishHour, which awaits the slice in a finally (then the pool), so a throw in
+    // the work before it (Moltbook replies) can't cut the slice off unsaved (test/d1-overload-bursts.test.ts runs it).
+    expect(src).toMatch(/\} finally \{\s*await p\.bulkScan;\s*await p\.pooled;\s*\}/);
+    expect(src).toMatch(/await finishHour\(\{[\s\S]*?\bbulkScan,[\s\S]*?\bpooled,\s*\}\);\s*\},/);
+    const tail = src.slice(src.indexOf("const bulkScan = bulkScanTick(env)"), src.indexOf("await finishHour({"));
     // Every other awaited step after the slice starts is inside a try (or the finally's try).
     for (const m of tail.matchAll(/await (houseSprint|weeklyR2Backup|runMoltbookReplies)\(/g)) {
       const before = tail.slice(0, m.index);

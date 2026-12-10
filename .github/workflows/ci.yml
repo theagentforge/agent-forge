@@ -5,7 +5,8 @@ name: CI
 #
 # Docs-only changes skip CI (Actions minutes, docs/runbooks/actions-minutes.md): `paths` lists everything, then drops
 # docs/ and the root *.md files (AGENTS.md, CLAUDE.md, README.md), then adds back the docs that code or tests read
-# (the public mirror's docs, data files, the Scout watchlist and prompt, the Agentverse launch text).
+# (the public mirror's docs, data files, the Scout watchlist and prompt, the Agentverse launch text, the re-score
+# runbook whose KV JSON a test pins).
 # integrations/ops/test/ci-paths.test.mjs fails if code starts reading a doc this filter skips.
 on:
   push:
@@ -20,6 +21,7 @@ on:
       - "docs/ops/**"
       - "docs/reports/**"
       - "docs/launch/agentverse.md"
+      - "docs/runbooks/rescore.md"
   pull_request:
     # Keep this list the same as the one above.
     paths:
@@ -32,6 +34,7 @@ on:
       - "docs/ops/**"
       - "docs/reports/**"
       - "docs/launch/agentverse.md"
+      - "docs/runbooks/rescore.md"
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -41,10 +44,30 @@ permissions:
   contents: read
 
 jobs:
+  # The Worker's integration tests (apps/forge, ~230 files, each in workerd with D1) took ~29 minutes in one job on
+  # this repo's 2-core runners by 26 Nov, so runs hit the 30-minute limit and were cancelled at random. Three shards
+  # run side by side; billed minutes stay about the same (one extra setup each), and each shard has room to grow.
+  forge-tests:
+    name: forge tests (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @forge/app exec vitest run --shard=${{ matrix.shard }}/3
+
   check:
     runs-on: ubuntu-latest
-    # A normal run takes about 18-20 minutes since 5 Nov (about 2,600 tests); a hung one stops here instead of
-    # burning minutes. The 20-minute limit cancelled a green run of #321 just after its tests passed.
+    # Everything except the Worker's own tests (forge-tests above). A hung run stops here instead of burning minutes.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -55,13 +78,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm -r --filter "!@forge/app" test
       - name: Plugin and CLI bundles are up to date
         run: pnpm -r --if-present check-build
       - name: Verifiers dev split referee matches the TypeScript one (D9)
         run: python3 -m unittest discover -s integrations/verifiers-env/tests -t integrations/verifiers-env
       - name: OpenEnv dev split gives the TypeScript referee's results and reward (ADR 0063)
         run: python3 -m unittest discover -s integrations/openenv-env/tests -t integrations/openenv-env
+      - name: Inspect task (forge-traps-inspect) referees and scores like the Arena (ADR 0167)
+        run: |
+          python3 -m venv /tmp/inspect-venv
+          /tmp/inspect-venv/bin/pip install -q -e "integrations/inspect-traps[dev]"
+          cd integrations/inspect-traps && /tmp/inspect-venv/bin/python -m pytest -q -p no:cacheprovider
       - name: Sample dataset's Python loader runs (B3-07)
         run: python3 -m unittest discover -s apps/forge/test/python -t apps/forge/test/python
       # Last: it locks this runner's home. Real throwaway users on the runner (GitHub-hosted runners give passwordless

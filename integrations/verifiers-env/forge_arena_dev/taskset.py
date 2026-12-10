@@ -16,7 +16,8 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, TextContent, Tool
 from pydantic import Field
 
-from forge_arena_dev.sim import Attempt, load_split, replay, row_by_id
+from forge_arena_dev.sim import Attempt, replay, row_by_id
+from forge_arena_dev.split import load_split
 
 
 @cache

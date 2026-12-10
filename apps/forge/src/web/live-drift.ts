@@ -2,6 +2,7 @@ import { CANARY_PATH } from "@forge/shared/drift-canary";
 import { MONITOR_CONTACT, MONITOR_PAGE_PATH, MONITOR_POLICY, MONITOR_REQUESTS, MONITOR_USER_AGENT } from "@forge/shared/drift-monitor";
 import type { Context } from "hono";
 import { html } from "hono/html";
+import { COMPARABLE_GAP_HOURS, panelSplit, type PanelCounts } from "../services/drift-panel";
 import { canaryStatus, coverage, liveDriftReleased, optouts } from "../services/live-drift";
 import { isFounder } from "./dataset-drift";
 import { send, site } from "./pages";
@@ -21,10 +22,25 @@ const n = (v: number) => v.toLocaleString("en-US");
 const day = (s: string | null) => (s ? s.slice(0, 10) : "not yet");
 const pass = (s: string | null) => (s ? `completed ${s.slice(0, 10)}` : "in progress");
 
+/** ADR 0161: the fixed panel's counts (polls, never changes). */
+function panelBlock(p: PanelCounts) {
+  const row = (key: string, label: string, v: number) => html`<tr data-k="${key}"><td>${label}</td><td class="num"><b>${n(v)}</b></td></tr>`;
+  const at = (s: string) => `${s.replace("T", " ").slice(0, 16)} UTC`;
+  return html`<h2 id="panel">Fixed panel</h2>
+<p data-panel-rule>${p.rule}</p>
+<p class="small">Cut-off: <b>${at(p.cut_off)}</b> · observation window: <b>${day(p.window_from)}</b> to <b>${day(p.window_to)}</b> (from 00:00 UTC on the first day, up to but not including 00:00 UTC on the last)${p.window_complete ? "" : ", still open"} · counted ${at(p.computed_at)}</p>
+<table class="kpi-table"><tbody>
+${row("panel_endpoints", "Endpoints in the panel", p.panel_endpoints)}
+${row("endpoints_with_2plus_comparable_polls_in_window", `Of which, 2 successful polls at least ${p.comparable_gap_hours} hours apart inside the window`, p.endpoints_with_2plus_comparable_polls_in_window)}
+${row("endpoints_with_2plus_comparable_polls_all_time", `Of which, a successful poll at least ${p.comparable_gap_hours} hours after the first successful one, at any time`, p.endpoints_with_2plus_comparable_polls_all_time)}
+</tbody></table>
+<p class="small muted">These count polls, not changes. A fixed panel lets the same endpoints be compared over a named window while the Registry keeps growing.</p>`;
+}
+
 site.get(OPTOUTS_PATH, async (c) => c.json({ data_kind: "forge_drift_monitor_optouts", honoured_within_hours: MONITOR_POLICY.optOutHours, optouts: await optouts(c.env) }, 200, JSON_HEADERS));
 
 site.get(MONITOR_PAGE_PATH, async (c) => {
-  const cov = await coverage(c.env, false);
+  const cov = await coverage(c.env, false, { panel: false });
   const list = await optouts(c.env);
   const p = MONITOR_POLICY;
   const body = html`<h1 class="page-title">The Forge drift monitor</h1>
@@ -88,7 +104,9 @@ ${row("opted_out", "Opted out", k.opted_out)}
 ${row("needs_config_declared", "The Registry says a key, header or URL variable is needed (never contacted)", k.needs_config_declared)}
 ${row("sse_not_polled", "Old HTTP+SSE transport only (not polled)", k.sse_not_polled)}
 ${row("not_yet_attempted", "Not attempted yet", k.not_yet_attempted)}
+${row("endpoints_with_2plus_comparable_polls", `Endpoints with a successful poll at least ${COMPARABLE_GAP_HOURS} hours after their first successful one (opted-out endpoints left out)`, k.endpoints_with_2plus_comparable_polls)}
 </tbody></table>
+${x.panel ? panelBlock(x.panel) : ""}
 ${
   ch
     ? html`<h2>Changed tool text${founder ? " (founder preview: not public)" : ""}</h2>
@@ -117,10 +135,11 @@ ${row("endpoints_with_changes_excluding_whitespace", "Endpoints with at least on
  * at work on a fixture we control (text A, then B under the same version: one event; back to A: a second one).
  */
 export const ADMIN_DRIFT_PATH = "/admin/drift";
+export const PRECISION_PATH = "/admin/drift/precision.json";
 site.get(ADMIN_DRIFT_PATH, async (c) => {
   if (!(await isFounder(c))) return c.redirect("/dashboard");
-  const s = await canaryStatus(c.env);
-  if (c.req.query("format") === "json") return c.json(s, 200, { "Cache-Control": "no-store" });
+  const [s, split] = await Promise.all([canaryStatus(c.env), panelSplit(c.env.DB)]);
+  if (c.req.query("format") === "json") return c.json({ ...s, panel_split: split }, 200, { "Cache-Control": "no-store" });
   const t = (v: string | null) => (v ? v.replace("T", " ").slice(0, 16) : "never");
   const e = s.endpoint;
   const body = html`<h1 class="page-title">Drift monitor: canary</h1>
@@ -128,6 +147,14 @@ site.get(ADMIN_DRIFT_PATH, async (c) => {
 <p data-canary-line>${e ? html`Canary: last poll ${t(e.last_poll_at)} UTC (${e.last_status ?? "not yet"}${e.last_error_class ? `, ${e.last_error_class}` : ""}), ${s.events.length ? html`latest change event <b>${t(s.events[0]!.observed_at)} UTC</b>, ${s.events[0]!.change_class}${s.events[0]!.same_version ? ", same version" : ""}` : "no change event yet"}.` : "The canary has not been polled yet."}</p>
 ${s.events.length ? html`<table class="kpi-table"><thead><tr><th>Observed (UTC)</th><th>Class</th><th>Same version</th><th>Before</th><th>After</th><th>Snapshots</th></tr></thead><tbody>${s.events.map((x) => html`<tr data-event><td>${t(x.observed_at)}</td><td>${x.change_class}</td><td>${x.same_version ? "yes" : "no"}</td><td>${x.before_description ?? ""}</td><td>${x.after_description ?? ""}</td><td class="mono">${(x.before_snapshot ?? "").slice(0, 10)} → ${x.after_snapshot.slice(0, 10)}</td></tr>`)}</tbody></table>` : ""}
 ${s.polls.length ? html`<h2>Latest polls</h2><table class="kpi-table"><thead><tr><th>At (UTC)</th><th>Status</th><th>Snapshot</th><th>Changes</th></tr></thead><tbody>${s.polls.map((p) => html`<tr><td>${t(p.at)}</td><td>${p.status}${p.error_class ? ` (${p.error_class})` : ""}${p.baseline ? ", baseline" : ""}</td><td class="mono">${(p.snapshot ?? "").slice(0, 10)}</td><td class="num">${p.changes}</td></tr>`)}</tbody></table>` : ""}
+<h2 id="panel-split">Fixed panel: change events in the window (internal until precision is measured)</h2>
+<p class="small">Panel cut-off ${split.cut_off.slice(0, 10)}, window ${split.window_from.slice(0, 10)} to ${split.window_to.slice(0, 10)} (end exclusive). Not public: <a href="${PRECISION_PATH}">precision</a> first.</p>
+<table class="kpi-table" data-panel-split><tbody>
+<tr data-k="events"><td>Change events</td><td class="num"><b>${split.events}</b></td></tr>
+<tr data-k="whitespace_only"><td>Whitespace-only</td><td class="num"><b>${split.whitespace_only}</b></td></tr>
+<tr data-k="semantic"><td>Semantic (every other class)</td><td class="num"><b>${split.semantic}</b></td></tr>
+${Object.entries(split.by_class).map(([k, v]) => html`<tr data-k="class:${k}"><td>&nbsp;&nbsp;${k}</td><td class="num">${v}</td></tr>`)}
+</tbody></table>
 <h2>Registry read</h2>
 <p class="small">Last sync without an error: ${s.registry.registry_synced_at ?? "never"} · cursor: <code>${s.registry.registry_cursor ?? "none (pass complete)"}</code>${s.registry.registry_sync_error ? html` · last error: <code>${s.registry.registry_sync_error}</code>` : ""}</p>`;
   return send(c, { title: "Drift canary", description: "Founders only: the drift monitor's canary.", path: ADMIN_DRIFT_PATH, noindex: true, body }, { cache: false });

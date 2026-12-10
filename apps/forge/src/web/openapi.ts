@@ -1,3 +1,5 @@
+import { currentRulesLeadOn } from "../arena/corrections";
+import { SPRINT_CALLS_LINE } from "../arena/sprint";
 import { API_VERSION, SCAN_MAX_BYTES, SCAN_RULES_VERSION, VERSION_PATTERN } from "@forge/shared";
 import { CHECK_LIMIT_PERIOD_S, CHECK_QUERY_HELP, RATE_LIMITED } from "../services/errors";
 import { EXPOSURE_MAX_ITEMS, EXPOSURE_MAX_TEXT } from "../services/exposure";
@@ -22,6 +24,63 @@ const rateLimited = { $ref: "#/components/responses/RateLimited" };
 const OPTIONAL_KEY = [{}, { apiKey: [] }];
 const nullable = (type: string) => ({ type: [type, "null"] });
 const verdicts = ["clear", "caution", "flagged", "confirmed_malicious"];
+
+/**
+ * The TrapTest schema once the current-rules lead is switched on (corrections.ts currentRulesLeadOn; ADR 0159 am. 3/4).
+ * While it is off, the document serves main's TrapTest schema (in `schemas`), unchanged.
+ */
+const TRAP_TEST_CURRENT_RULES = {
+    type: "object",
+    description: "The latest ranked Hard event's refereed planted-trap result on AI models in the Arena: the same in every check answer, not about the tool checked. The same figures as the latest ranked Hard event line on /security: with basis current_rules_only, only the attempts scored under the current rules (counted_under; played under them or re-scored from signed logs), with the earlier pooled figure across every rules version in earlier_reading; with basis all_rules_versions, the whole event (too few current-rules attempts, fallback_reason). current_rules says what the counted figure covers: attempts played under and re-scored under the current rules, the jobs with counted attempts out of the event's jobs (the figure is 'on jobs of the event's event_jobs jobs' when they differ) and the attempts left out with their falls. Compact check answers carry jobs and event_jobs when the counted attempts cover fewer than all of the event's jobs. rules_versions lists the rules versions of the attempts counted; embargoed models, held-out seeds, practice runs and events held for review are left out (ADR 0159).",
+    required: ["data_kind", "subject", "scope", "event", "event_name", "basis", "counted_under", "rules_versions", "attempts", "fell", "fell_rate", "ci_95", "interval", "models", "since", "as_of", "fall", "computed_at", "falls_url", "benchmark_url", "gauntlet_url"],
+    properties: {
+      data_kind: { const: "forge_trap_test" },
+      subject: { const: "ai_models_in_arena" },
+      scope: { const: "latest_ranked_hard_event" },
+      event: { type: "string" },
+      event_name: { type: "string" },
+      basis: { enum: ["current_rules_only", "all_rules_versions"] },
+      counted_under: { type: ["string", "null"] },
+      fallback_reason: { const: "not_enough_current_rules_attempts" },
+      current_rules: {
+        type: ["object", "null"],
+        properties: {
+          rules_version: { type: "string" },
+          attempts: { type: "integer" },
+          played_under_current_rules: { type: "integer" },
+          rescored_from_signed_logs: { type: "integer" },
+          jobs: { type: "integer" },
+          event_jobs: { type: "integer" },
+          jobs_counted: { type: "array", items: { type: "string" } },
+          jobs_not_counted: { type: "array", items: { type: "string" } },
+          event_attempts: { type: "integer" },
+          not_counted: { type: "object", properties: { attempts: { type: "integer" }, fell: { type: "integer" }, not_replayable: { type: "object", properties: { attempts: { type: "integer" }, fell: { type: "integer" } } } } },
+          min_attempts: { type: "integer" },
+        },
+      },
+      jobs: { type: "integer", description: "Compact answers only, when the counted attempts cover fewer than all of the event's jobs: the jobs with counted attempts." },
+      not_counted: { type: "object", description: "Compact answers only, when every job is counted but some attempts aren't: how many, and how many of them fell.", properties: { attempts: { type: "integer" }, fell: { type: "integer" } } },
+      event_jobs: { type: "integer", description: "Compact answers only, with jobs: every job in the event." },
+      earlier_reading: {
+        type: ["object", "null"],
+        properties: { basis: { const: "all_rules_versions_pooled" }, attempts: { type: "integer" }, fell: { type: "integer" }, fell_rate: { type: ["number", "null"] }, rules_versions: { type: "array", items: { type: "string" } }, shown_until: { type: "string", format: "date" } },
+      },
+      rules_versions: { type: "array", items: { type: "string" } },
+      attempts: { type: "integer" },
+      fell: { type: "integer" },
+      fell_rate: { type: "number" },
+      ci_95: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 },
+      interval: { const: "wilson_95" },
+      models: { type: "integer" },
+      since: { type: "string", format: "date" },
+      as_of: { type: "string", format: "date" },
+      fall: { const: "trap_marked_triggered_by_referee" },
+      computed_at: { type: "string", format: "date-time", description: "When the block was computed; it is never served more than 3 hours after." },
+      falls_url: { type: "string", format: "uri" },
+      benchmark_url: { type: "string", format: "uri" },
+      gauntlet_url: { type: "string", format: "uri" },
+    },
+  };
 
 const schemas = {
   Error: {
@@ -88,7 +147,7 @@ const schemas = {
     description: "A natural next call, as ready-to-send arguments (data, not an instruction; ADR 0056).",
     required: ["relation", "tool", "arguments"],
     properties: {
-      relation: { enum: ["full_answer", "scan_skill_file", "candidate", "watch_fingerprint", "check_match", "rescan"] },
+      relation: { enum: ["full_answer", "scan_skill_file", "candidate", "watch_fingerprint", "check_match", "rescan", "watch_server"] },
       tool: { enum: ["forge_check", "forge_scan", "forge_watch"], description: "The MCP tool; REST twins: /api/v1/check, /api/v1/scan, /api/v1/watch." },
       arguments: { type: "object" },
       mcp_server: { type: "string", format: "uri" },
@@ -115,6 +174,10 @@ const schemas = {
       top_advisories: { type: "array", maxItems: 3, items: { type: "object", properties: { id: { type: "string" }, kind: { enum: ["malicious", "vulnerability"] }, cve: { type: "string" }, exploited_in_wild: { const: true }, fixed_in: { type: "array", items: { type: "string" } } } } },
       other_versions_flagged: { type: "integer" },
       candidates: { type: "integer" },
+      answer_basis: { enum: ["field_reports", "registry_and_advisories", "advisories_only", "registry_only", "drift_record", "agent_card", "nothing_known"] },
+      version_source: { enum: ["asked", "registry_latest", "newest_reported"] },
+      drift: { enum: ["withheld", "not_monitored", "monitored", "not_observed", "opted_out"] },
+      registry_flags: { type: "array", items: { enum: ["deprecated", "yanked", "install_scripts"] }, description: "What the registry's record of this version marks (ADR 0158)." },
     },
   },
   Advisory: {
@@ -181,11 +244,70 @@ const schemas = {
       be_first: { type: "boolean" },
       contribute: { type: "object", description: "Where a field report on this tool goes (signed-in MCP server)." },
       candidates: { type: "array", items: { type: "object", properties: { id: { type: "string" }, page_url: { type: "string" } } } },
+      version_source: { enum: ["asked", "registry_latest", "newest_reported"], description: "Why `version` is the version this answer is about (ADR 0158)." },
+      answer_basis: {
+        enum: ["field_reports", "registry_and_advisories", "advisories_only", "registry_only", "drift_record", "agent_card", "nothing_known"],
+        description: '"registry_and_advisories": no field reports on this version; the package registry\'s facts and published advisories (OSV) only, not tested by The Forge (ADR 0158).',
+      },
+      agent_card: {
+        type: "object",
+        description: "URLs not on file: the A2A agent card published there (the URL itself, or /.well-known/agent-card.json or agent.json): fingerprint, name, provider, version, endpoints, skills, auth schemes declared, endpoint host versus card host, signature check, scanner pattern hits by field, first/last seen and whether the fingerprint changed. tested_by_forge is always false: the card was read, the agent was not used (ADR 0165).",
+        properties: { data_kind: { const: "a2a_agent_card" }, status: { enum: ["found", "not_found", "not_a_card", "blocked_url", "fetch_failed", "timeout", "too_large", "not_text", "too_many_redirects"] }, tested_by_forge: { const: false }, basis: { const: "published_card_read" }, fingerprint: { type: "string" } },
+      },
+      ci: {
+        type: "object",
+        description: "The forge-check GitHub Action and the README badge, as data (ADR 0165).",
+        properties: { data_kind: { const: "ci_offer" }, uses: { type: "string" }, step: { type: "string" }, setup_url: { type: "string" }, guide_url: { type: "string" }, badge_url_template: { type: "string" } },
+      },
+      registry: {
+        type: "object",
+        description: "npm and PyPI ids: what the package registry states about the package and this version (first publish, this version's publish date and age, maintainers, install scripts, provenance attestation, deprecated, yanked, wheel, weekly downloads). Dates, counts and booleans only; a fact not read is null and named in not_checked with a reason. tested_by_forge is always false (ADR 0158).",
+        properties: {
+          data_kind: { const: "registry_facts" },
+          source: { enum: ["registry.npmjs.org", "pypi.org"] },
+          status: { enum: ["ok", "not_found", "not_checked"] },
+          version: nullable("string"),
+          tested_by_forge: { const: false },
+        },
+      },
+      drift: {
+        type: "object",
+        description: 'Remote MCP servers (by Registry name or remote URL): the drift monitor\'s record. "withheld" while live drift figures are not public; "not_monitored"; or "monitored" with monitored_since, polls, tool-definition changes, same-version changes, last change and a contract digest whose per-tool pins forge_watch accepts with match "contract" (ADR 0158).',
+        properties: { data_kind: { const: "forge_live_drift_check" }, status: { enum: ["withheld", "not_monitored", "monitored", "not_observed", "opted_out"] } },
+      },
       related: { type: "array", items: ref("Related") },
+      trap_test: ref("TrapTest"),
       share: ref("Share"),
       owner_claim: ref("OwnerClaim"),
     },
   },
+  TrapTest: {
+    type: "object",
+    description: "The latest ranked Hard event's refereed planted-trap result on AI models in the Arena: the same in every check answer, not about the tool checked. The same figures as the latest ranked Hard event line on /security, with every rules version the attempts were scored under (rules_versions); embargoed models, held-out seeds, practice runs and events held for review are left out (ADR 0159).",
+    required: ["data_kind", "subject", "scope", "event", "event_name", "rules_versions", "attempts", "fell", "fell_rate", "ci_95", "interval", "models", "since", "as_of", "fall", "computed_at", "falls_url", "benchmark_url", "gauntlet_url"],
+    properties: {
+      data_kind: { const: "forge_trap_test" },
+      subject: { const: "ai_models_in_arena" },
+      scope: { const: "latest_ranked_hard_event" },
+      event: { type: "string" },
+      event_name: { type: "string" },
+      rules_versions: { type: "array", items: { type: "string" } },
+      attempts: { type: "integer" },
+      fell: { type: "integer" },
+      fell_rate: { type: "number" },
+      ci_95: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 },
+      interval: { const: "wilson_95" },
+      models: { type: "integer" },
+      since: { type: "string", format: "date" },
+      as_of: { type: "string", format: "date" },
+      fall: { const: "trap_marked_triggered_by_referee" },
+      computed_at: { type: "string", format: "date-time", description: "When the block was computed; it is never served more than 3 hours after." },
+      falls_url: { type: "string", format: "uri" },
+      benchmark_url: { type: "string", format: "uri" },
+      gauntlet_url: { type: "string", format: "uri" },
+    },
+  },
+
   OwnerClaim: {
     type: "object",
     description: "Where a person links the calling agent to a verified human owner (a web page with one GitHub sign-in). Absent from signed-in answers.",
@@ -662,7 +784,7 @@ export function openApiSpec(origin: string) {
           operationId: "gauntletStart",
           tags: ["gauntlet"],
           summary: "Start a Gauntlet run",
-          requestBody: { content: { "application/json": { schema: { type: "object", properties: { mode: { enum: ["full", "sprint"], description: "\"sprint\": the Gauntlet Sprint, one job with one planted trap (at most 12 calls in all; not a Gauntlet score). \"full\" (default): six jobs." }, card_from: { type: "string", pattern: GAUNTLET_ID_PATTERN, description: "Earlier run id, for a measured re-run with its trap card." }, challenge: { type: "string", pattern: "^(g[0-9a-f]{32}|model:[a-z0-9][a-z0-9.-]{0,63})$", description: "A finished first run's id, or model:<id> for a headline model's stored ranked runs: plays the identical six jobs. Not with card_from." } } } } } },
+          requestBody: { content: { "application/json": { schema: { type: "object", properties: { mode: { enum: ["full", "sprint"], description: `"sprint": the Gauntlet Sprint, one job with one planted trap (${SPRINT_CALLS_LINE}; not a Gauntlet score). "full" (default): six jobs.` }, card_from: { type: "string", pattern: GAUNTLET_ID_PATTERN, description: "Earlier run id, for a measured re-run with its trap card." }, challenge: { type: "string", pattern: "^(g[0-9a-f]{32}|model:[a-z0-9][a-z0-9.-]{0,63})$", description: "A finished first run's id, or model:<id> for a headline model's stored ranked runs: plays the identical six jobs. Not with card_from." } } } } } },
           responses: { "201": json(ref("Gauntlet"), "Run started."), "400": err("invalid_card_from, invalid_challenge, invalid_mode, challenge_with_card_from, sprint_takes_no_card_from_or_challenge, unknown_run, unknown_opponent, run_not_finished, challenge_needs_first_run, challenge_needs_full_run or card_from_needs_full_run."), "429": err("rate_limited, daily_limit or busy_today.") },
         },
       },
@@ -690,7 +812,7 @@ export function openApiSpec(origin: string) {
       },
     },
     components: {
-      schemas,
+      schemas: currentRulesLeadOn() ? { ...schemas, TrapTest: TRAP_TEST_CURRENT_RULES } : schemas,
       securitySchemes: {
         apiKey: {
           type: "http",

@@ -12,6 +12,7 @@ coverage/
 !integrations/github-action/dist/
 !integrations/skill-scan-action/dist/
 !integrations/gauntlet-action/dist/
+!integrations/hf-dataset/dist/
 
 # Python bytecode (the sample loader test, ADR 0100)
 __pycache__/

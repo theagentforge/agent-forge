@@ -3,6 +3,10 @@ import type { Advisory, AdvisoryResult } from "./advisories";
 import type { CheckResult } from "./forge";
 import { arenaShare, listShare, type Share } from "./receipts";
 import type { ExposureMatch, ExposureResult } from "./exposure";
+import { compactFacts } from "./registry-facts";
+import { compactTrapTest, type TrapTest } from "./trap-test";
+import { compactAgentCard } from "./agent-card";
+import { ciOffer, compactCiOffer, type CiOffer } from "./ci-adoption";
 
 // Compact answers (ADR 0056). On 26 Oct a live `forge_check pypi:litellm` came back as ~15 KB of JSON: 25 full advisory
 // objects and every field, most of them null or 0, with the verdict somewhere in the middle. An agent pays for every
@@ -92,7 +96,7 @@ export const osvListUrl = (ps: Pick<AdvisoryResult, "ecosystem" | "package">) =>
 
 /** One ready-to-send next call, labelled by how it relates to this answer. Data only. */
 export interface Related {
-  relation: "full_answer" | "scan_skill_file" | "candidate" | "watch_fingerprint" | "check_match" | "rescan";
+  relation: "full_answer" | "scan_skill_file" | "candidate" | "watch_fingerprint" | "check_match" | "rescan" | "watch_server";
   tool: "forge_check" | "forge_scan" | "forge_watch";
   arguments: Record<string, unknown>;
   /** Set when the tool lives on another endpoint than the one answering (the signed-in /mcp has no forge_scan). */
@@ -117,6 +121,10 @@ export function checkRelated(r: CheckResult, q: CheckQuery, opts: { truncated: b
   const file = r.tool && (r.tool.kind === "skill" || r.tool.kind === "plugin") ? skillFileUrl(r.tool.id) : null;
   if (file) out.push({ relation: "scan_skill_file", tool: "forge_scan", arguments: { url: file }, ...(opts.publicServer ? { mcp_server: opts.publicServer } : {}) });
   for (const c of (r.candidates ?? []).slice(0, 3)) out.push({ relation: "candidate", tool: "forge_check", arguments: { id: c.id, ...(q.version ? { version: q.version } : {}) } });
+  // ADR 0158: a monitored remote MCP server's current per-tool contract digests, as a forge_watch call that holds on change.
+  const d = r.drift && "contract_digest" in r.drift ? r.drift : null;
+  if (d?.contract_digest && Object.keys(d.contract_digest.pins).length)
+    out.push({ relation: "watch_server", tool: "forge_watch", arguments: { servers: [{ server: d.server, pins: d.contract_digest.pins, match: "contract" }] }, ...(opts.publicServer ? { mcp_server: opts.publicServer } : {}) });
   return out;
 }
 
@@ -144,6 +152,24 @@ export interface CheckSummary {
   top_advisories?: { id: string; kind: Advisory["kind"]; cve?: string; exploited_in_wild?: true; fixed_in?: string[] }[];
   other_versions_flagged?: number;
   candidates?: number;
+  /** ADR 0158: what the answer rests on ("registry_and_advisories": no field reports, not tested by The Forge). */
+  answer_basis?: CheckResult["answer_basis"];
+  /** ADR 0158: why `version` is the version this answer is about. */
+  version_source?: CheckResult["version_source"];
+  /** ADR 0158: for a remote MCP server, the drift record's state (monitored, not_monitored, withheld, ...). */
+  drift?: string;
+  /** ADR 0158: what the registry's record of this version marks, so it is seen first: deprecated, yanked, install scripts. */
+  registry_flags?: ("deprecated" | "yanked" | "install_scripts")[];
+  /** ADR 0165: whether an A2A agent card was read for this URL (found, not_found, not_a_card or a fetch error). */
+  agent_card?: string;
+  /** ADR 0165: the card's endpoints point at another host than the one serving the card. */
+  agent_card_host_mismatch?: true;
+}
+
+function registryFlags(r: CheckResult): NonNullable<CheckSummary["registry_flags"]> {
+  const f = r.registry;
+  if (!f || f.status !== "ok") return [];
+  return [...(f.deprecated ? ["deprecated" as const] : []), ...(f.yanked ? ["yanked" as const] : []), ...(f.install_scripts?.length ? ["install_scripts" as const] : [])];
 }
 
 /** The short answer an agent reads first. Null values are left out; the links stay in page_url and share. */
@@ -182,6 +208,12 @@ export function checkSummary(r: CheckResult, q: CheckQuery): CheckSummary {
       : {}),
     ...(r.other_versions_flagged.length ? { other_versions_flagged: r.other_versions_flagged.length } : {}),
     ...(r.candidates?.length ? { candidates: r.candidates.length } : {}),
+    ...(r.answer_basis ? { answer_basis: r.answer_basis } : {}),
+    ...(r.version_source && version ? { version_source: r.version_source } : {}),
+    ...(r.drift ? { drift: r.drift.status } : {}),
+    ...(registryFlags(r).length ? { registry_flags: registryFlags(r) } : {}),
+    ...(r.agent_card ? { agent_card: r.agent_card.status } : {}),
+    ...(r.agent_card?.hosts?.endpoint_host_mismatch ? { agent_card_host_mismatch: true as const } : {}),
   };
 }
 
@@ -217,37 +249,66 @@ export type CheckAnswer = CheckResult & { share: Share };
 const cuts = (r: CheckResult) =>
   !!r.public_signals_summary && (r.public_signals_summary.advisories.length > COMPACT_ADVISORIES || r.public_signals_summary.total > r.public_signals_summary.advisories.length) || r.reports.length > COMPACT_LIST;
 
+/** A compact answer's drift block: the per-tool pins are left out when `related` already carries them as a forge_watch call. */
+function compactDrift(d: NonNullable<CheckResult["drift"]>, related: Related[]) {
+  if (!("contract_digest" in d) || !d.contract_digest || !related.some((r) => r.relation === "watch_server")) return d;
+  const { pins, ...digest } = d.contract_digest;
+  return { ...d, contract_digest: { ...digest, pins_in: "related.watch_server" as const, pinned_tools: Object.keys(pins).length } };
+}
+
 /**
  * A check answer for an agent channel. Compact by default (ADR 0056); `full` keeps every field of the old answer and
  * adds `summary` and `related`.
  */
-export function agentCheckAnswer(a: CheckAnswer, q: CheckQuery, detail: Detail = "compact", opts: { publicServer?: string; ownerClaim?: OwnerClaim } = {}) {
+export function agentCheckAnswer(a: CheckAnswer, q: CheckQuery, detail: Detail = "compact", opts: { publicServer?: string; ownerClaim?: OwnerClaim; trapTest?: TrapTest | null; origin?: string } = {}) {
   const summary = checkSummary(a, q);
   const truncated = detail === "compact" && cuts(a);
   const related = checkRelated(a, q, { truncated, publicServer: opts.publicServer });
   const owner = opts.ownerClaim ? { owner_claim: opts.ownerClaim } : {};
-  if (detail === "full") return { summary, ...a, ...(related.length ? { related } : {}), ...owner };
-  const { public_signals_summary: ps, share, reports, ...rest } = a;
+  // ADR 0159: the latest ranked Hard event's refereed trap result (about AI models, the same for every tool), after the
+  // tool's own facts. Compact answers carry a few fields and the falls link; full answers every field and three links.
+  const trap = opts.trapTest ? { trap_test: detail === "full" ? opts.trapTest : compactTrapTest(opts.trapTest) } : {};
+  // ADR 0165: the forge-check GitHub Action as the standing way to keep checking, as data.
+  // Compact answers carry the short form (ADR 0056 size budget): the Action and where its setup and badge are.
+  const offer = ciOffer(opts.origin ?? originOf(a.share.receipt_url));
+  const ci = { ci: detail === "full" ? offer : compactCiOffer(offer) };
+  if (detail === "full") return { summary, ...a, ...(related.length ? { related } : {}), ...trap, ...ci, ...owner };
+  const { public_signals_summary: ps, share, reports, registry, agent_card, ...rest } = a;
   // Compact answers leave out nulls (ADR 0056), so an unknown tool's summary has no `tool` key at all.
   const { tool: summaryTool, ...summaryRest } = summary;
   return {
     summary: summaryTool === null ? summaryRest : summary,
     ...dropEmpty(rest),
     ...(ps ? { public_signals_summary: compactAdvisories(ps) } : {}),
+    ...(registry ? { registry: compactFacts(registry) } : {}),
+    ...(a.drift ? { drift: compactDrift(a.drift, related) } : {}),
+    ...(agent_card ? { agent_card: compactAgentCard(agent_card) } : {}),
     ...(reports.length ? { reports: reports.slice(0, COMPACT_LIST), ...(reports.length > COMPACT_LIST ? { reports_shown: COMPACT_LIST, reports_truncated: true } : {}) } : {}),
     ...(related.length ? { related } : {}),
+    ...trap,
     share: compactShare(share),
+    ...ci,
     ...owner,
   };
 }
+
+/** The site's origin from one of its own links (the receipt URL), for answers built without `origin`. */
+const originOf = (u: string) => {
+  try {
+    return new URL(u).origin;
+  } catch {
+    return "https://theagentforge.io";
+  }
+};
+export type { CiOffer };
 
 /**
  * The REST answer: the full shape every existing client reads, with `summary` first and `related` added, and the owner
  * step (ADR 0126: REST checks are anonymous, and one cached answer serves every caller).
  */
-export function restCheckAnswer(a: CheckAnswer, q: CheckQuery, origin: string) {
+export function restCheckAnswer(a: CheckAnswer, q: CheckQuery, origin: string, trapTest: TrapTest | null = null) {
   const related = checkRelated(a, q, { truncated: false });
-  return { summary: checkSummary(a, q), ...a, ...(related.length ? { related } : {}), owner_claim: ownerClaim(origin, "check") };
+  return { summary: checkSummary(a, q), ...a, ...(related.length ? { related } : {}), ...(trapTest ? { trap_test: trapTest } : {}), ci: ciOffer(origin), owner_claim: ownerClaim(origin, "check") };
 }
 
 /** After a scan: the file's fingerprint for a later forge_watch. */

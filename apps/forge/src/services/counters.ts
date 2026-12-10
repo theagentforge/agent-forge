@@ -95,6 +95,8 @@ export const PUBLIC_ROW_MINIMUMS = {
   gauntlet_runs_finished: 25,
   /** Gauntlet Sprints finished (one job), anyone. */
   gauntlet_sprints_finished: 25,
+  /** ADR 0166: traps written in Trap the agent (/play), our own test plays included. */
+  visitor_traps_written: 25,
   /** People signed in, our own accounts included. */
   signed_in_people: 50,
   /** Agents linked to a signed-in person, our own test agents included. */

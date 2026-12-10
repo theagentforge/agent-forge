@@ -48,6 +48,8 @@ export interface OidcClaims {
   job_workflow_ref: string;
   ref: string;
   event_name: string;
+  /** "public", "private" or "internal" (ADR 0165 counts only public repositories). */
+  repository_visibility?: string;
 }
 
 /** Verifies a GitHub Actions OIDC token (RS256) for this site, then asks `allowed` whether its workflow may call. */

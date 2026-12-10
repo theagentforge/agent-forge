@@ -47,6 +47,8 @@ export interface ReceiptPayload {
   advisories_checked?: false;
   /** check only, when above 0: reports on this version confirmed by 2+ distinct other owners (V1, ADR 0047). */
   corroborated?: number;
+  /** check only, ADR 0165: the fingerprint of the A2A agent card read for the asked URL (read, not tested). */
+  card?: string;
   /** scan only: the rules version and the public URL scanned, if any. */
   rules?: string;
   source?: string | null;
@@ -134,6 +136,8 @@ export async function checkShare(env: Pick<Env, "REPORT_SIGNING_KEY" | "PUBLIC_O
     ...(r.advisories_checked === false ? { advisories_checked: false as const } : {}),
     // Only when there is one, so receipts for tools with no confirmed reports stay as they were.
     ...(r.corroborated_reports > 0 ? { corroborated: r.corroborated_reports } : {}),
+    // ADR 0165: only when a card was read, so other receipts stay as they were.
+    ...(r.agent_card?.status === "found" && r.agent_card.fingerprint ? { card: r.agent_card.fingerprint } : {}),
     at: minute(now),
   });
   const origin = env.PUBLIC_ORIGIN;

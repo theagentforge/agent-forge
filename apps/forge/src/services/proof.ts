@@ -7,6 +7,7 @@ import { dataInventory, dataSnapshotValues, growthKpis, kpiSnapshotValues } from
 import { type InternalComponent, internalKey } from "./internal";
 import { bump } from "./usage";
 import { ownerActivity } from "./owners";
+import { V1_ONLY_KIND } from "./bots";
 
 // The proof scoreboard (MASTER_PLAN §7.5, ADR 0006). Every number is split into external and House, so proof of
 // concept is measured on people outside the project only.
@@ -34,7 +35,7 @@ export function checkKind(userAgent: string | undefined, fallback: CheckKind = "
  * callers (`internal`, services/internal.ts) are never a check source: they add `internal:<component>:checks` instead.
  * Written in lean mode too (ADR 0124): check sources are the agent-days KPI, and one row a source a day is cheap.
  */
-export async function recordCheck(env: Env, kind: CheckKind, raw: string, opts: { house?: boolean; hashed?: boolean; now?: number; internal?: InternalComponent | null } = {}) {
+export async function recordCheck(env: Env, kind: CheckKind | typeof V1_ONLY_KIND, raw: string, opts: { house?: boolean; hashed?: boolean; now?: number; internal?: InternalComponent | null } = {}) {
   try {
     if (opts.internal) return await bump(env, [internalKey(opts.internal, "checks")], opts.now);
     const d = day(opts.now ?? Date.now());
@@ -77,7 +78,8 @@ export async function proofNow(env: Env, now = Date.now(), checksDay = day(now))
     db
       .select({ n: count() })
       .from(t.checkSources)
-      .where(and(eq(t.checkSources.day, checksDay), eq(t.checkSources.isHouse, house), kind ? eq(t.checkSources.kind, kind) : undefined));
+      // ADR 0124 am. 1: the v1-only marker rows (likely-bot/v2 leaves them out) are never a check source here.
+      .where(and(eq(t.checkSources.day, checksDay), eq(t.checkSources.isHouse, house), kind ? eq(t.checkSources.kind, kind) : ne(t.checkSources.kind, V1_ONLY_KIND)));
   return {
     verified_humans: await split((h) =>
       db.select({ n: count() }).from(t.humans).where(and(ours(h), eq(t.humans.tier, "verified"))),

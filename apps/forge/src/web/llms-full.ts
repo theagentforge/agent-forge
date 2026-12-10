@@ -18,9 +18,14 @@ export const LLMS_FULL_PAGES = [
   "/arena/rules",
   "/results-policy",
   "/security",
+  "/findings/2026-12",
   "/scan/rules",
   "/gauntlet",
   "/connect",
+  // ADR 0170: the how-to guides.
+  "/guides/promptfoo",
+  "/guides/github-ci",
+  "/guides/check-before-install",
 ] as const;
 
 type InProcess = (req: Request) => Promise<Response>;

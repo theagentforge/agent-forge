@@ -186,7 +186,7 @@ describe("prompt caching (S1)", () => {
 
   it("the runner turns it on per event: every model in one event gets the same setting", async () => {
     const seen = scripted(honest);
-    const deepseek = modelById("deepseek-v4-pro")!; // a headline model on Workers AI
+    const deepseek = modelById("glm-5.3")!; // a Workers AI model in a ranked event (DeepSeek V4 Pro until ADR 0160)
     await db.insert(t.arenaEvents).values([
       { id: "ev-old-card", slug: "old-card", name: "Old card", season: "s0", kind: "card", status: "running", createdAt: PROMPT_CACHE_FROM - 86_400_000 },
       { id: "ev-new-card", slug: "new-card", name: "New card", season: "s0", kind: "card", status: "running", createdAt: PROMPT_CACHE_FROM + 1 },

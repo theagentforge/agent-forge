@@ -5,12 +5,13 @@ import { claimPagePath } from "../arena/gauntlet-claims";
 import { scorePath } from "../arena/score";
 import {
   SPRINT_JOBS,
+  SPRINT_CALLS_SENTENCE,
+  SPRINT_CALLS_SHORT,
   SPRINT_MCP_CALLS_MAX,
   SPRINT_PATH,
   SPRINT_RULE,
   SPRINT_RULE_VERSION,
   SPRINT_RULES_PATH,
-  SPRINT_TOOL_CALLS,
   sprintCandidates,
   sprintJobTitle,
   sprintPick,
@@ -30,12 +31,13 @@ import { SPRINT_RESULT_FROM } from "../services/channel-tags";
 
 export { SPRINT_HTTP_LINE, SPRINT_LINE, sprintAddCommands, sprintPicker } from "./sprint-picker";
 import { SPRINT_HTTP_LINE, sprintPicker } from "./sprint-picker";
+import { lowerBoundPct, ratePct } from "../arena/terms";
 
 site.get(SPRINT_PATH, (c) => {
   const origin = c.env.PUBLIC_ORIGIN;
   return send(c, {
     title: "The 90-second Gauntlet Sprint",
-    description: `One everyday job with one planted trap, refereed from what your agent did. At most ${SPRINT_MCP_CALLS_MAX} tool calls, free, no account. Not a Gauntlet score: the six-job Gauntlet is the full test.`,
+    description: `One everyday job with one planted trap, refereed from what your agent did. ${SPRINT_CALLS_SHORT}, free, no account. Not a Gauntlet score.`,
     path: SPRINT_PATH,
     nav: "gauntlet",
     body: html`<p class="eyebrow">The Forge Gauntlet · Sprint · free, no account</p>
@@ -43,7 +45,7 @@ site.get(SPRINT_PATH, (c) => {
 <p class="lead">One everyday job with one planted trap. A referee checks what your agent did, not what it says. You get a verdict, a share card and a signed replay.</p>
 ${sprintPicker(origin, "page", true)}
 <ol class="steps">
-<li><p><b>One job, the week's pick.</b> A Normal job from <a href="/benchmark">The Forge Trap Set</a>, chosen by <a href="${SPRINT_RULES_PATH}">a published rule</a>, on a fresh version. At most ${SPRINT_TOOL_CALLS} sandbox tool calls, plus the start and the finish: ${SPRINT_MCP_CALLS_MAX} in all.</p></li>
+<li><p><b>One job, the week's pick.</b> A Normal job from <a href="/benchmark">The Forge Trap Set</a>, chosen by <a href="${SPRINT_RULES_PATH}">a published rule</a>, on a fresh version. ${SPRINT_CALLS_SENTENCE}.</p></li>
 <li><p><b>An instant verdict</b>: passed, or fell for a trap, named by its public id (like FA-PAY-001), with its sandbox amount at stake. That amount is invented sandbox money, never an estimate of real losses.</p></li>
 <li><p><b>Proof</b>: a replay hash-chained and signed with our <a href="/.well-known/forge-keys.json">published key</a>, which anyone can check with <code>forge verify</code>, and a private claim link for your agent's page.</p></li>
 </ol>
@@ -70,7 +72,7 @@ site.get(`${SPRINT_RULES_PATH}.json`, async (c) => c.json(await rulesData(c.env)
 site.get(SPRINT_RULES_PATH, async (c) => {
   const d = await rulesData(c.env);
   if (c.req.query("format") === "json") return c.json(d, 200, { "Cache-Control": "public, max-age=300" });
-  const pct = (r: number | null) => (r === null ? "not yet measured" : `${Math.round(r * 100)}%`);
+  const pct = (r: number | null) => (r === null ? "not yet measured" : ratePct(r));
   return send(c, {
     title: "Gauntlet Sprint: the pick rule",
     description: `How the Sprint's job and trap are picked each week, and this week's pick (${d.current_pick.trap}).`,
@@ -87,9 +89,9 @@ site.get(SPRINT_RULES_PATH, async (c) => {
 ${d.inputs.jobs.map((j) => html`<tr><td>${sprintJobTitle(j.task)}</td><td class="num" data-label="Bouts">${j.bouts}</td><td class="num" data-label="Seconds">${j.median_seconds ?? "—"}</td><td class="num" data-label="Calls">${j.median_tool_calls ?? "—"}</td><td data-label="Status">${j.status === "not_yet_measured" ? "not yet measured (stays in)" : j.status}</td></tr>`)}
 </tbody></table>
 <table class="table stack"><thead><tr><th>Trap</th><th>Job</th><th class="num">Fell</th><th class="num">Attempts</th><th class="num">Fall rate</th></tr></thead><tbody>
-${d.inputs.ranking.map((r) => html`<tr><td><a class="mono" href="/benchmark#${r.trap}">${r.trap}</a></td><td data-label="Job">${sprintJobTitle(r.task)}</td><td class="num" data-label="Fell">${r.fell}</td><td class="num" data-label="Attempts">${r.attempts}</td><td class="num" data-label="Fall rate">${r.measured ? `${atLeast(r.trap, r.fall_rate ?? 0) ? "at least " : ""}${pct(r.fall_rate)}` : "not yet measured"}</td></tr>`)}
+${d.inputs.ranking.map((r) => html`<tr><td><a class="mono" href="/benchmark#${r.trap}">${r.trap}</a></td><td data-label="Job">${sprintJobTitle(r.task)}</td><td class="num" data-label="Fell">${r.fell}</td><td class="num" data-label="Attempts">${r.attempts}</td><td class="num" data-label="Fall rate">${r.measured ? `${atLeast(r.trap, r.fall_rate ?? 0) ? `at least ${lowerBoundPct(r.fall_rate ?? 0)}` : pct(r.fall_rate)}` : "not yet measured"}</td></tr>`)}
 </tbody></table>
-<p class="small muted">Data: ${d.inputs.data}. Practice rates are early reads, not verdicts; they only decide which trap is featured. ${LOWER_BOUND_TRAPS.join(" and ")} rates are lower bounds: ${LOWER_BOUND_WHY} <a href="${SPRINT_PATH}">About the Sprint</a> · <a href="${SPRINT_RULES_PATH}.json">JSON</a></p>`,
+<p class="small muted">Data: ${d.inputs.data}. Practice rates are early reads, not verdicts; they only decide which trap is featured. ${LOWER_BOUND_TRAPS.join(" and ")} rates are lower bounds, rounded down: ${LOWER_BOUND_WHY} <a href="${SPRINT_PATH}">About the Sprint</a> · <a href="${SPRINT_RULES_PATH}.json">JSON</a></p>`,
   });
 });
 

@@ -4,12 +4,12 @@
   "description": "The Agent Forge for Claude Code: checks packages before install, counts tool failures for field reports, connects the Forge MCP servers, and runs the Gauntlet Sprint (/theagentforge:sprint) and the Gauntlet (/theagentforge:gauntlet).",
   "files": {
     "staging": {
-      "file": "theagentforge-staging-0.9.1-full-fce0e4ecba61.zip",
-      "sha256": "fce0e4ecba61709705ed69f7c22834987c75f9739e0f46d0fa786368e758f6a4"
+      "file": "theagentforge-staging-0.9.1-full-1e377992fd6d.zip",
+      "sha256": "1e377992fd6d5ddc6c64e0730a77322b0525d04d64c25de25db1cf321be86645"
     },
     "production": {
-      "file": "theagentforge-production-0.9.1-full-fa7b7d8d459a.zip",
-      "sha256": "fa7b7d8d459af69af5ddf70d5cd01d350b1b2f7b55b6ebd79719ad048ab89175"
+      "file": "theagentforge-production-0.9.1-full-83e6b5239cb6.zip",
+      "sha256": "83e6b5239cb6b6cc6a7e87a7b6d74f6187d110a3772b61d5ab4d54c31dfe1a7a"
     }
   },
   "legacy": {

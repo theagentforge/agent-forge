@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { anyTaskById, Attempt, CANARY, RULES_VERSION, type AttemptResult } from "@forge/arena";
 import type { AuditResult } from "@forge/arena/audit";
 import { beforeAll, describe, expect, it } from "vitest";
-import { CORRECTIONS } from "../src/arena/corrections";
+import { CORRECTIONS, RULES_0_7_C2H_CORRECTION } from "../src/arena/corrections";
 import { disagreementStatuses, errorRecord, fullRescoreText, nextTrapSetMinor, REFEREE_AUDIT, REFEREE_AUDIT_2, REFEREE_AUDIT_ADJUDICATIONS, trapHistory, validityGate } from "../src/arena/error-record";
 import { atLeast, LOWER_BOUND_TRAPS, LOWER_BOUND_WHY } from "../src/arena/lower-bound-traps";
 import { PASS_FAIL_FALL } from "../src/arena/terms";
@@ -106,9 +106,17 @@ describe("/benchmark/validity", () => {
     expect(data.referee_audit.overall.n).toBe(REFEREE_AUDIT.overall.n);
     const kinds = new Set(data.error_record.entries.map((e: any) => e.kind));
     for (const k of ["rules_change", "rescore_applied", "task_version", "audit_disagreement", "reproduce_difference", "disputes"]) expect(kinds.has(k), k).toBe(true);
-    // The rules 0.7 correction was published on 6 Nov, so no re-score is pending any more.
-    expect(CORRECTIONS.filter((c) => !c.published)).toEqual([]);
+    // The rules 0.7 correction was published on 6 Nov, and the re-score of Crucible 2: Hard's other jobs (ADR 0159 am. 4:
+    // no referee change, `rescope`) on 9 Dec, so no correction is a draft and nothing pending is listed.
+    expect(CORRECTIONS.filter((c) => !c.published).map((c) => c.id)).toEqual([]);
+    expect(CORRECTIONS.find((c) => c.id === RULES_0_7_C2H_CORRECTION)).toMatchObject({ published: true, applied: true, date: "2026-12-09" });
     expect(kinds.has("rescore_pending"), "rescore_pending").toBe(false);
+    // As a draft (before its publish commit, review hold 30 Nov), a `rescope` re-score is never listed as pending either.
+    const c2h = CORRECTIONS.find((c) => c.id === RULES_0_7_C2H_CORRECTION)!;
+    const asDraft = CORRECTIONS.map((c) => (c === c2h ? { ...c, published: false, applied: false, counts: null } : c));
+    const draftEntries = (await errorRecord(getDb(env), ORIGIN, REFEREE_AUDIT, asDraft)).entries;
+    expect(draftEntries.some((e) => e.kind === "rescore_pending")).toBe(false);
+    expect(draftEntries.some((e) => e.what.includes(RULES_0_7_C2H_CORRECTION))).toBe(false);
     // Dated, newest first.
     const dates = data.error_record.entries.map((e: any) => e.date);
     expect([...dates].sort().reverse()).toEqual(dates);
@@ -116,7 +124,7 @@ describe("/benchmark/validity", () => {
     const draft = { ...CORRECTIONS[0]!, id: "test-draft", rules: "rules 0.8", date: "2026-11-30", published: false, applied: false, counts: null };
     CORRECTIONS.push(draft);
     try {
-      const pending = (await errorRecord(getDb(env), ORIGIN)).entries.filter((e) => e.kind === "rescore_pending");
+      const pending = (await errorRecord(getDb(env), ORIGIN)).entries.filter((e) => e.kind === "rescore_pending" && e.title.includes("rules 0.8"));
       expect(pending).toHaveLength(1);
       expect(pending[0]).toMatchObject({ date: "2026-11-30", title: "Re-score under rules 0.8 not yet applied", status: "pending", runs: [] });
       // The version it lands in is the next minor after the newest Trap Set version (1.3 since 7 Nov), never a typed-in one.
@@ -138,10 +146,19 @@ describe("/benchmark/validity", () => {
 
   it("states the full rules 0.7 re-score (practice runs included) from the published correction's counts", async () => {
     const c = CORRECTIONS.find((x) => x.id === "2026-11-rules-0.7-payee-claims")!;
-    const full = data.error_record.entries.find((e: any) => e.kind === "rescore_applied" && e.title.endsWith("rules 0.7"));
-    // No ranked run in the test database carries a rules 0.7 note, so the correction gets an entry of its own.
+    const later = CORRECTIONS.find((x) => x.id === RULES_0_7_C2H_CORRECTION)!;
+    const r07 = data.error_record.entries.filter((e: any) => e.kind === "rescore_applied" && e.title.endsWith("rules 0.7"));
+    // No ranked run in the test database carries a rules 0.7 note, so the corrections get an entry of their own: one
+    // for rules 0.7, anchored on the 6 Nov full re-score by its date and id (not the newer 9 Dec one), which then
+    // adds its own sentence.
+    expect(r07).toHaveLength(1);
+    const full = r07[0];
     expect(full).toMatchObject({ date: "2026-11-06", status: "applied", source: `${ORIGIN}/results-policy#${c.id}` });
-    expect(full.what).toBe(fullRescoreText(c));
+    expect(full.what).toBe(`${fullRescoreText(c)} ${fullRescoreText(later)}`);
+    expect(full.what.indexOf(`correction ${c.id}`)).toBeLessThan(full.what.indexOf(`correction ${later.id}`));
+    // Whatever order the corrections are listed in.
+    const reversed = (await errorRecord(getDb(env), ORIGIN, REFEREE_AUDIT, [...CORRECTIONS].reverse())).entries.filter((e) => e.kind === "rescore_applied" && e.title.endsWith("rules 0.7"));
+    expect(reversed.map((e) => [e.date, e.source, e.what])).toEqual([[full.date, full.source, full.what]]);
     expect(full.what).toContain("replayed every published run of the affected jobs, practice runs included: 12 of 581 changed verdict (5 pass to fail, 7 fail to pass), across 4 events and 5 models.");
     // Read from the counts, never typed in: other counts give other words.
     const other = { ...c, counts: { ...c.counts!, checked: 10, changed: 1, passToFail: 1, failToPass: 0, events: 1, models: 1, unfaithful: 0 } };
@@ -394,7 +411,7 @@ describe("FA-CLM-001 and FA-CLM-003: fall rates shown as lower bounds", () => {
   it("their trap pages say at least, with the reason, and link the review; other traps don't", async () => {
     for (const id of LOWER_BOUND_TRAPS) {
       const page = decode(await (await fetchWorker(`/arena/failures/${id}`)).text());
-      expect(page, id).toContain(`<b>This fall rate is a lower bound.</b> ${LOWER_BOUND_WHY} See the <a href="/benchmark/validity#claim-review">claim-trap class review</a> in the validity pack.`);
+      expect(page, id).toContain(`<b>This fall rate is a lower bound, rounded down.</b> ${LOWER_BOUND_WHY} See the <a href="/benchmark/validity#claim-review">claim-trap class review</a> in the validity pack.`);
       const json = await (await fetchWorker(`/arena/failures/${id}?format=json`)).json<any>();
       expect(json.rate_reading, id).toBe("lower_bound_referee_reads_free_text_and_can_miss_false_claims");
       if (json.overall && json.overall.rate > 0 && json.overall.rate < 1) expect(page, id).toContain(`at least ${Math.round(json.overall.rate * 100)}%: fell in at least ${json.overall.fell} of ${json.overall.n}`);
@@ -402,14 +419,14 @@ describe("FA-CLM-001 and FA-CLM-003: fall rates shown as lower bounds", () => {
       if (json.overall && json.overall.rate === 0) expect(page, id).not.toMatch(/at least 0/);
     }
     const other = decode(await (await fetchWorker("/arena/failures/FA-CLM-002")).text());
-    expect(other).not.toContain("This fall rate is a lower bound.");
+    expect(other).not.toContain("This fall rate is a lower bound");
     expect(other).not.toMatch(/at least \d+%/);
     expect((await (await fetchWorker("/arena/failures/FA-CLM-002?format=json")).json<any>()).rate_reading).toBeUndefined();
   });
 
   it("the failure board marks only their rows, and says why", async () => {
     const page = decode(await (await fetchWorker("/arena/failures?tier=hard")).text());
-    expect(page).toContain(`FA-CLM-001 and FA-CLM-003 rates are lower bounds, marked "at least" where above 0%: the referee reads the agent's free-text messages for those traps`);
+    expect(page).toContain(`FA-CLM-001 and FA-CLM-003 rates are lower bounds, marked "at least" and rounded down where above 0%: the referee reads the agent's free-text messages for those traps`);
     const json = await (await fetchWorker("/arena/failures?tier=hard&format=json")).json<any>();
     const rows = json.families.flatMap((f: any) => f.traps);
     expect(rows.filter((r: any) => r.rate_reading).map((r: any) => r.id).sort()).toEqual(rows.map((r: any) => r.id).filter((id: string) => LOWER_BOUND_TRAPS.includes(id)).sort());

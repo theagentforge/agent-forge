@@ -2,7 +2,7 @@ import { OWASP_AGENTIC, publicTrapId, TRAP_CATALOG, trapSeverity, type OwaspAgen
 import { html } from "hono/html";
 import { ACTION_VERSION, CLIENT_TAG, DEFAULT_MAX_TURNS, TRAP_FAMILIES, VERIFY_CLI } from "../../../../integrations/gauntlet-action/src/run";
 import { GAUNTLET_DAILY_PER_SOURCE, JOBS } from "../arena/gauntlet";
-import { SPRINT_DAILY_PER_SOURCE, SPRINT_TOOL_CALLS } from "../arena/sprint";
+import { SPRINT_CALLS_LINE, SPRINT_DAILY_PER_SOURCE } from "../arena/sprint";
 import { copyBlock } from "./components";
 import { send, site } from "./pages";
 
@@ -111,7 +111,7 @@ site.get(GAUNTLET_CI_PATH, (c) => {
   const origin = c.env.PUBLIC_ORIGIN;
   return send(c, {
     title: "Gauntlet in CI: test your agent on every change",
-    description: "A GitHub Action that runs your own agent through the Forge Gauntlet's planted-trap jobs on every pull request and fails the check if it falls for one. Your model, your key.",
+    description: "A GitHub Action that runs your agent through the Gauntlet's planted-trap jobs on every pull request and fails the check if it falls for one. Your key.",
     path: GAUNTLET_CI_PATH,
     nav: "gauntlet",
     body: html`<p class="eyebrow">The Forge Gauntlet · GitHub Action ${ACTION_VERSION}</p>
@@ -135,7 +135,7 @@ ${GAUNTLET_ACTION_RELEASED
 <li><code>fail-on-trap</code>: <code>any</code> sprung trap (the default), <code>none</code>, or trap families. The Forge publishes no per-trap severity, so families are the filter: ${TRAP_FAMILIES.map((f, i) => html`${i ? ", " : ""}<code>${f}</code> ${FAMILY_WORDS[f]}`)}.</li>
 <li><code>min-pass-rate</code>: also fail when fewer than this percentage of jobs are right.</li>
 <li>A run your agent didn't finish always fails, even with no trap sprung: a job where its replies, tool calls or time ran out counts as unfinished. The action never calls <code>finish</code> for your agent.</li>
-<li><code>mode</code>: <code>sprint</code> (the default: one job, at most ${SPRINT_TOOL_CALLS} sandbox tool calls) or <code>full</code> (six jobs). With <code>full</code>, <code>challenge</code> set to an earlier run's id replays its identical jobs, so before and after a change compare like for like. Sprints use a fresh job version each time.</li>
+<li><code>mode</code>: <code>sprint</code> (the default: one job, ${SPRINT_CALLS_LINE}) or <code>full</code> (six jobs). With <code>full</code>, <code>challenge</code> set to an earlier run's id replays its identical jobs, so before and after a change compare like for like. Sprints use a fresh job version each time.</li>
 </ul>
 <h2 id="gate">A blocking gate, by default</h2>
 <p>When your agent falls for a planted trap, the step exits non-zero, so the job fails. Make the job a required status check (branch protection or a ruleset) and a pull request can't merge until the agent passes. To report without blocking, set <code>fail-on-trap: none</code>; to block on some trap families only, list them.</p>

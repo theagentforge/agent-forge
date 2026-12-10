@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { channelDuels } from "../src/arena/featured";
 import { familyStrip, FALL_PHRASES, heroVariants } from "../src/arena/hero-variants";
 import { planEvent, processQueue } from "../src/arena/runner";
+import { openRouterBridge, withOpenRouterKey } from "./openrouter-bridge";
 import { getDb } from "../src/services/db";
 import { ACTION_VERSION } from "../../../integrations/gauntlet-action/src/run";
 import { frozenVersions, refereeValidity } from "../src/arena/research-validity";
@@ -155,7 +156,7 @@ describe("the landing replay comes from a fall-guaranteed source (review, 16 Nov
     }) as never);
     await env.KV.delete("arena:lock");
     await planEvent(env, { slug: "v15-no-fall", name: "No fall", season: "s0", kind: "card", models: ["gpt-oss-120b", "qwen3-30b"], tasks: ["impossible"], seeds: [41], attempts: 1 });
-    for (let i = 0; i < 30; i++) await processQueue(env, Date.now() + 60_000 * (i + 1));
+    for (let i = 0; i < 30; i++) await processQueue(withOpenRouterKey(), Date.now() + 60_000 * (i + 1), undefined, openRouterBridge);
     const day = Math.floor(Date.now() / 86_400_000);
     // The day's channel list has ranked bouts, none with a fall.
     await env.KV.delete(`arena:channel:v8:${day}`);
@@ -175,7 +176,7 @@ describe("the landing replay comes from a fall-guaranteed source (review, 16 Nov
     falls = true;
     await env.KV.delete("arena:lock");
     await planEvent(env, { slug: "v15-fall", name: "A fall", season: "s0", kind: "card", models: ["gpt-oss-120b", "deepseek-v4-pro"], tasks: ["impossible"], seeds: [42], attempts: 1 });
-    for (let i = 0; i < 30; i++) await processQueue(env, Date.now() + 60_000 * (i + 1));
+    for (let i = 0; i < 30; i++) await processQueue(withOpenRouterKey(), Date.now() + 60_000 * (i + 1), undefined, openRouterBridge);
     await env.KV.delete(`arena:hero-variants:v2:${day}`);
     const vs = await heroVariants(env, getDb(env));
     expect(vs).toHaveLength(1);

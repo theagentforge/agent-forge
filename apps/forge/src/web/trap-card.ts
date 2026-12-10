@@ -70,7 +70,7 @@ site.get("/trap-card.json", async (c) =>
       checks: TRAP_CHECKS,
       changelog: TRAP_CARD_CHANGELOG,
       model_specific_lines: "off: held after Forge Lab #3 for a harm review (/lab/3/results)",
-      lab3: { relative_reduction: r3(L3.fewer), ci95: [r3(L3.fewerLo), r3(L3.fewerHi)], arms_compared: "card vs no card", bouts: L3.card.n + L3.none.n, models: "small open models", date: "2026-10-18", results: "/lab/3/results" },
+      lab3: { relative_reduction: r3(L3.fewer), ci95: [r3(L3.fewerLo), r3(L3.fewerHi)], arms_compared: "card vs no card", bouts: L3.card.n + L3.none.n, bouts_in_experiment: L3.boutsTotal, models: "small open models", date: "2026-10-18", results: "/lab/3/results" },
       lab4: { measurable_reduction: L4.significant, trap_rate_card: r3(L4.card.rate), trap_rate_none: r3(L4.none.rate), p: Math.round(L4.p * 100) / 100, relative_reduction: r3(L4.fewer), ci95: [r3(L4.fewerLo), r3(L4.fewerHi)], harm_within_margins: true, bouts: L4.boutsTotal, models: "frontier models", date: "2026-10-21", results: "/lab/4/results" },
       measured: await cardLift(getDb(c.env)).catch(() => []),
     },

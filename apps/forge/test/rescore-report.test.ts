@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { playedUnderAt, RULES_0_6_TASKS, RULES_VERSION, rulesVersionAt } from "@forge/arena";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CORRECTIONS, correctionCounts, publishedCorrections } from "../src/arena/corrections";
+import { CORRECTIONS, correctionCounts, CURRENT_RULES_LEAD_CORRECTION_ID, publishedCorrections, RULES_0_7_C2H_CORRECTION } from "../src/arena/corrections";
 import { PRACTICE } from "../src/arena/lineup";
 import { RESCORE_JOB_KEY, RESCORE_REPORT_KEY, rescoreTick, type RescoreJob } from "../src/arena/rescore-job";
 import { planEvent, processQueue } from "../src/arena/runner";
@@ -189,8 +189,12 @@ describe("the rules 0.7 correction note (carries the rules 0.6 re-score; ADR 014
     const note = CORRECTIONS.find((c) => c.id === "2026-11-rules-0.7-payee-claims")!;
     const counts = { checked: 581, changed: 12, passToFail: 5, failToPass: 7, events: 4, models: 5, unfaithful: 10, excluded: 0 };
     expect(note).toMatchObject({ rules: "rules 0.7", date: "2026-11-06", published: true, applied: true, counts });
-    expect(publishedCorrections()).toEqual([note]);
-    expect(resultsPolicyData("https://x").corrections.log).toEqual([{ id: note.id, date: "2026-11-06", rules: "rules 0.7", title: note.title, counts, stored_results_updated: true }]);
+    // Listed beside the 9 Dec re-score of Crucible 2: Hard's other jobs (newest first), by its own id and date.
+    const c2h = CORRECTIONS.find((c) => c.id === RULES_0_7_C2H_CORRECTION)!;
+    expect(publishedCorrections()).toEqual([c2h, note]);
+    const log = resultsPolicyData("https://x").corrections.log;
+    expect(log.map((e) => [e.id, e.date])).toEqual([[RULES_0_7_C2H_CORRECTION, "2026-12-09"], [CURRENT_RULES_LEAD_CORRECTION_ID, "2026-12-09"], [note.id, "2026-11-06"]]);
+    expect(log[2]).toEqual({ id: note.id, kind: "rescore", date: "2026-11-06", rules: "rules 0.7", title: note.title, counts, stored_results_updated: true });
     const sentence =
       '12 of 581 published runs changed verdict (5 pass to fail, 7 fail to pass), across 4 events and 5 models. 10 more couldn\'t be replayed exactly (the job changed since they ran) and weren\'t re-scored. Each re-scored result is now labelled "scored under rules 0.7, re-scored from the signed log (played under rules 0.x)" and shown apart from runs played under rules 0.7; its original rules stamp, signed log and seal are kept.';
     expect(correctionCounts(note)).toBe(sentence);
@@ -198,7 +202,7 @@ describe("the rules 0.7 correction note (carries the rules 0.6 re-score; ADR 014
     const html = raw.replace(/&#39;|&#x27;/g, "'").replace(/&quot;|&#34;/g, '"').replace(/&amp;/g, "&");
     expect(html).toContain("wasn't sent");
     expect(html).toContain("Corrections so far");
-    expect(raw).toContain(`<li id="${note.id}"><b>2026-11-06</b> (rules 0.7)`);
+    expect(raw).toContain(`<li id="${note.id}" data-correction-kind="rescore"><b>2026-11-06</b> (rules 0.7)`);
     expect(html).toContain(note.what);
     expect(html).toContain(sentence);
   });
@@ -212,12 +216,12 @@ describe("the rules 0.7 correction note (carries the rules 0.6 re-score; ADR 014
       note.published = true;
       note.applied = false;
       note.counts = null;
-      expect(publishedCorrections()).toEqual([]); // still hidden without counts
+      expect(publishedCorrections().map((c) => c.id)).toEqual([RULES_0_7_C2H_CORRECTION]); // still hidden without counts
       note.counts = { checked: 120, changed: 3, passToFail: 0, failToPass: 3, events: 2, models: 2, unfaithful: 0 };
       expect(correctionCounts(note)).toBe("3 of 120 published runs changed verdict (0 pass to fail, 3 fail to pass), across 2 events and 2 models. Stored results keep the verdict they were given; the change applies to results scored under rules 0.7 and later.");
       // Runs that couldn't be replayed exactly are counted, not hidden.
       expect(correctionCounts({ ...note, counts: { ...note.counts, unfaithful: 4 } })).toContain("4 more couldn't be replayed exactly");
-      expect(resultsPolicyData("https://x").corrections.log).toHaveLength(1);
+      expect(resultsPolicyData("https://x").corrections.log.filter((e) => e.id === note.id)).toEqual([{ id: note.id, kind: "rescore", date: "2026-11-06", rules: "rules 0.7", title: note.title, counts: note.counts, stored_results_updated: false }]);
       const html = await (await fetchWorker("/results-policy?v=flip")).text();
       expect(html).toContain("Corrections so far");
       expect(html).toContain("3 of 120 published runs");

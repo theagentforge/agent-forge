@@ -11,9 +11,10 @@ import { agentSourceUrl, agentView, fetchSkillText, scanAndRecord, scanByFingerp
 import { SCAN_MAX_BYTES } from "@forge/shared";
 import { growthStats, publicGrowth } from "./services/growth";
 import { mcpHandler } from "./mcp";
-import { cachedCheckTool, checkTool, describeMe, publicStats, submitReport } from "./services/forge";
+import { cachedCheckTool, checkTool, describeMe, publicStats, submitReport, type CheckResult } from "./services/forge";
 import { checkShare, scanShare } from "./services/receipts";
 import { exposureAnswer, ownerClaim, restCheckAnswer, scanRelated, watchAnswer } from "./services/compact";
+import { trapTest } from "./services/trap-test";
 import { houseAgentProps, houseAlreadyReported, privateWorkflow, verifyActionsToken, verifyHouseToken } from "./services/house";
 import { postToMoltbook, validatePost } from "./social/moltbook";
 import { takeReport } from "./social/moltbook-replies";
@@ -22,12 +23,12 @@ import { CITATION_MODELS, CITATION_QUESTIONS, citationOnClaude, runCitations } f
 import { recordToolCheck } from "./services/feedback";
 import { recordMiss, scanMissLabel } from "./services/misses";
 import { scoutSignals } from "./services/scout-signals";
-import { connectTestSeen } from "./services/connect-test";
+import { connectTestSeen, markConnectTest, markFirstCheck } from "./services/connect-test";
 import { storeRun, storeSweep } from "./services/house-report";
 import { storeToolLists } from "./services/house-tools";
 import { checkKind, recordCheck } from "./services/proof";
 import { houseInstall, INSTALL_ID_HEADER, recordInstallId } from "./services/install-ids";
-import { BOT_EXCLUDED, isLikelyBot } from "./services/bots";
+import { BOT_EXCLUDED, botOnlyUnderV2, isLikelyBot, isLikelyBotV2, V1_ONLY_KIND } from "./services/bots";
 import { installClient, installCounters, isSkillScanOutcome, parseAnswer, recordExposureArrival, recordExposureOutcome, recordInstallArrival, recordInstallCheck, recordInstallOutcome, SKILL_SCAN_OUTCOMES } from "./services/install-metrics";
 import { internalCaller, internalKey, internalOf } from "./services/internal";
 import type { AgentProps } from "./services/props";
@@ -41,6 +42,7 @@ import { anonymousLimited, keyGate } from "./services/api-keys";
 import { EXPOSURE_MAX_TEXT, exposureCounters, exposureRequest } from "./services/exposure";
 import { actionTagOncePerSourceDay, skillTagKeys, startedViaKeys } from "./services/channel-tags";
 import { onWorkerError } from "./web/page-snapshots";
+import { oidcTransport, recordActionRun } from "./services/ci-adoption";
 
 // Public routes (no token) and protected routes (a valid OAuth access token; one token = one agent).
 
@@ -77,64 +79,99 @@ publicApi.get("/api/v1/check", async (c) => {
   // ADR 0133 review: a skill-tagged call is counted only within its own per-address limit (60 a minute, cached answers
   // included), so replaying one cached URL can't raise the ClawHub figures faster than real checks could. Calls with
   // an API key are metered per key already. A refused (429) call is never counted.
-  const tagged = isLikelyBot(c.req.raw, "api") ? [] : skillTagKeys(skillClient, "check", { internal });
+  // ADR 0124 am. 1: the REST check is the one caller on likely-bot/v2 (an empty user agent is a likely bot here).
+  const bot = isLikelyBotV2(c.req.raw);
+  const tagged = bot ? [] : skillTagKeys(skillClient, "check", { internal });
   const countTag = () => {
     if (!tagged.length) return;
     const allowed = keyed ? Promise.resolve(true) : c.env.CHECK_LIMITER.limit({ key: `skilltag-count:${ip}` }).then((r) => r.success, () => false);
     c.executionCtx.waitUntil(allowed.then((ok) => (ok ? bump(c.env, tagged) : undefined)).catch(() => {}));
   };
-  if (isLikelyBot(c.req.raw, "api")) c.executionCtx.waitUntil(bump(c.env, [BOT_EXCLUDED.api_check]).catch(() => {}));
-  else {
-    c.executionCtx.waitUntil(recordCheck(c.env, checkKind(c.req.header("User-Agent")), ip, { internal }));
-    c.executionCtx.waitUntil(recordToolCheck(c.env, parsed.data, Date.now(), { userAgent: c.req.header("User-Agent"), internal, channel: "api" }));
-  }
-
-  const cache = caches.default;
-  const cacheKey = new Request(url.toString(), { method: "GET" });
-  const hit = await cache.match(cacheKey);
-  // B2-06 (ADR 0086): install-time clients (plugin, CLI and hooks, Action) are counted with what our answer means at
-  // the install (blocked, advisory or neither), cached answers included.
-  const ua = c.req.header("User-Agent");
-  if (hit) {
-    countTag();
-    if (!installClient(ua)) return keyed ? withKeyHeaders(hit, keyed) : hit;
-    // Read once and answered from the copy, so counting never waits on the client reading the body.
-    const text = await hit.text();
-    // A cached answer skips the check limit, so its install count has a per-address limit of its own (the same 60 a
-    // minute): repeating one cached URL can't raise the counters faster than fresh checks could. The answer is
-    // served either way.
-    const counted = await c.env.CHECK_LIMITER.limit({ key: `install-count:${ip}` }).then((r) => r.success, () => false);
-    if (counted) {
-      c.executionCtx.waitUntil(recordInstallCheck(c.env, ua, internal, parseAnswer(text)));
-      c.executionCtx.waitUntil(recordInstallId(c.env, c.req.header(INSTALL_ID_HEADER), ua, internal));
+  let settle: (r: CheckResult | null) => void = () => {};
+  const answered = new Promise<CheckResult | null>((resolve) => (settle = resolve));
+  // ADR 0158 review: whatever throws below (cache, limiter, check), the miss counter is never left waiting.
+  try {
+    if (bot) {
+      // ADR 0124 am. 1 (likely-bot/v2): a call only v2 leaves out (an empty user agent) is still marked, as its own
+      // check-source kind and counter, so the KPIs can be shown under the old rule beside the new one.
+      const v2Only = botOnlyUnderV2(c.req.raw);
+      c.executionCtx.waitUntil(bump(c.env, [BOT_EXCLUDED.api_check, ...(v2Only ? [BOT_EXCLUDED.api_check_v2_empty_ua] : [])]).catch(() => {}));
+      if (v2Only && !internal) c.executionCtx.waitUntil(recordCheck(c.env, V1_ONLY_KIND, ip));
+      // The /connect "Test it" tick (a per-visitor code a sweep can't guess) and the /connect example check work as
+      // under v1, in the same order as recordToolCheck: a test code first, then the example (never for our own probes).
+      if (v2Only)
+        c.executionCtx.waitUntil(
+          markConnectTest(c.env, parsed.data, "api")
+            .then((test) => (test || internal ? false : markFirstCheck(c.env, parsed.data, "api")))
+            .catch(() => false),
+        );
+    } else {
+      c.executionCtx.waitUntil(recordCheck(c.env, checkKind(c.req.header("User-Agent")), ip, { internal }));
+      // ADR 0158 review: the miss counter waits for this request's own answer (null when served from a cache or refused).
+      c.executionCtx.waitUntil(recordToolCheck(c.env, parsed.data, Date.now(), { userAgent: c.req.header("User-Agent"), internal, channel: "api", answered }));
     }
-    return keyed ? withKeyHeaders(new Response(text, hit), keyed) : new Response(text, hit);
-  }
 
-  if (!keyed) {
-    const { success } = await c.env.CHECK_LIMITER.limit({ key: `ip:${ip}` });
-    if (!success) return c.json(anonymousLimited(c.env), 429, { "Retry-After": "60" });
-  }
-  countTag();
-  // ADR 0154: an install-time check is counted (and its install ID noted) on arrival, before the slow look-up, so a
-  // hook that gives up after 3 s, and the Worker cancelled with it, still counts. Its outcome is counted below.
-  c.executionCtx.waitUntil(recordInstallArrival(c.env, ua, internal));
-  // B3-09 (ADR 0103): the anonymous install ID, when an install-time client sent one (first and last day only).
-  c.executionCtx.waitUntil(recordInstallId(c.env, c.req.header(INSTALL_ID_HEADER), ua, internal));
+    const cache = caches.default;
+    const cacheKey = new Request(url.toString(), { method: "GET" });
+    const hit = await cache.match(cacheKey);
+    // B2-06 (ADR 0086): install-time clients (plugin, CLI and hooks, Action) are counted with what our answer means at
+    // the install (blocked, advisory or neither), cached answers included.
+    const ua = c.req.header("User-Agent");
+    if (hit) {
+      settle(null);
+      countTag();
+      if (!installClient(ua)) return keyed ? withKeyHeaders(hit, keyed) : hit;
+      // Read once and answered from the copy, so counting never waits on the client reading the body.
+      const text = await hit.text();
+      // A cached answer skips the check limit, so its install count has a per-address limit of its own (the same 60 a
+      // minute): repeating one cached URL can't raise the counters faster than fresh checks could. The answer is
+      // served either way.
+      const counted = await c.env.CHECK_LIMITER.limit({ key: `install-count:${ip}` }).then((r) => r.success, () => false);
+      if (counted) {
+        c.executionCtx.waitUntil(recordInstallCheck(c.env, ua, internal, parseAnswer(text)));
+        c.executionCtx.waitUntil(recordInstallId(c.env, c.req.header(INSTALL_ID_HEADER), ua, internal));
+      }
+      return keyed ? withKeyHeaders(new Response(text, hit), keyed) : new Response(text, hit);
+    }
 
-  // ADR 0154: the same question asked in the last CHECK_KV_SECONDS anywhere is answered from KV (global), so a
-  // popular tool's check costs no D1 round trip in a data centre whose edge cache doesn't hold it yet.
-  const { result: checked, cached } = await cachedCheckTool(c.env, parsed.data, { waitUntil: (p) => c.executionCtx.waitUntil(p) });
-  const share = await checkShare(c.env, checked, parsed.data.id ?? parsed.data.url ?? parsed.data.fingerprint ?? "");
-  // The full shape the plugin, CLI and Action read, with `summary` first and `related` added (ADR 0056).
-  const answer = restCheckAnswer({ ...checked, share }, parsed.data, c.env.PUBLIC_ORIGIN);
-  const res = c.json(answer, 200, {
-    "Cache-Control": `public, max-age=${CHECK_CACHE_SECONDS}`,
-    [CHECK_CACHE_HEADER]: cached ? "kv" : "miss",
-  });
-  c.executionCtx.waitUntil(cache.put(cacheKey, res.clone()));
-  c.executionCtx.waitUntil(recordInstallOutcome(c.env, ua, internal, answer));
-  return keyed ? withKeyHeaders(res, keyed) : res;
+    if (!keyed) {
+      const { success } = await c.env.CHECK_LIMITER.limit({ key: `ip:${ip}` });
+      if (!success) {
+        settle(null);
+        return c.json(anonymousLimited(c.env), 429, { "Retry-After": "60" });
+      }
+    }
+    countTag();
+    // ADR 0154: an install-time check is counted (and its install ID noted) on arrival, before the slow look-up, so a
+    // hook that gives up after 3 s, and the Worker cancelled with it, still counts. Its outcome is counted below.
+    c.executionCtx.waitUntil(recordInstallArrival(c.env, ua, internal));
+    // B3-09 (ADR 0103): the anonymous install ID, when an install-time client sent one (first and last day only).
+    c.executionCtx.waitUntil(recordInstallId(c.env, c.req.header(INSTALL_ID_HEADER), ua, internal));
+
+    // ADR 0154: the same question asked in the last CHECK_KV_SECONDS anywhere is answered from KV (global), so a
+    // popular tool's check costs no D1 round trip in a data centre whose edge cache doesn't hold it yet.
+    const [{ result: checked, cached }, trap] = await Promise.all([
+      cachedCheckTool(c.env, parsed.data, { waitUntil: (p) => c.executionCtx.waitUntil(p), caller: ip }).catch((e) => {
+        settle(null);
+        throw e;
+      }),
+      // ADR 0159: the latest ranked Hard event's trap result, from KV (computed once per hour; never a D1 read per check).
+      trapTest(c.env, { waitUntil: (p) => c.executionCtx.waitUntil(p) }),
+    ]);
+    settle(checked);
+    const share = await checkShare(c.env, checked, parsed.data.id ?? parsed.data.url ?? parsed.data.fingerprint ?? "");
+    // The full shape the plugin, CLI and Action read, with `summary` first and `related` added (ADR 0056).
+    const answer = restCheckAnswer({ ...checked, share }, parsed.data, c.env.PUBLIC_ORIGIN, trap);
+    const res = c.json(answer, 200, {
+      "Cache-Control": `public, max-age=${CHECK_CACHE_SECONDS}`,
+      [CHECK_CACHE_HEADER]: cached ? "kv" : "miss",
+    });
+    c.executionCtx.waitUntil(cache.put(cacheKey, res.clone()));
+    c.executionCtx.waitUntil(recordInstallOutcome(c.env, ua, internal, answer));
+    return keyed ? withKeyHeaders(res, keyed) : res;
+  } finally {
+    settle(null);
+  }
 });
 
 /** A keyed answer: the plan and quota headers, and never stored by a shared cache (the quota differs per key). */
@@ -386,6 +423,25 @@ publicApi.post("/api/v1/install-outcome", async (c) => {
   return c.json({ counted: true }, 202, { "Cache-Control": "no-store" });
 });
 
+/**
+ * ADR 0165: a workflow in a public repo calling our Action endpoint (GitHub-signed token), sent only when the workflow opts in (count-repo: true) and grants
+ * id-token: write. The GitHub OIDC token (audience: this site) is checked against GitHub's keys; only a public
+ * repository is counted, by name, internally (no public counter), and its run date feeds the README badge. Nothing
+ * else is read from the request.
+ */
+publicApi.post("/api/v1/action/run", async (c) => {
+  const ip = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const { success } = await c.env.CHECK_LIMITER.limit({ key: `action-run:${ip}` });
+  if (!success) return c.json(RATE_LIMITED, 429, { "Retry-After": "60" });
+  const token = /^Bearer\s+(\S{20,8192})$/.exec(c.req.header("Authorization") ?? "")?.[1];
+  if (!token) return c.json({ error: "token_required", needs: { action_input: "count-repo: true", permission: "id-token: write" } }, 401, { "Cache-Control": "no-store" });
+  const claims = await verifyActionsToken(token, c.env.PUBLIC_ORIGIN, () => true, oidcTransport.fetch);
+  if (!claims) return c.json({ error: "token_invalid" }, 401, { "Cache-Control": "no-store" });
+  if (claims.repository_visibility !== "public") return c.json({ counted: false, reason: "not_public" }, 202, { "Cache-Control": "no-store" });
+  const repo = await recordActionRun(c.env, claims.repository);
+  return c.json({ counted: !!repo, repository: repo }, 202, { "Cache-Control": "no-store" });
+});
+
 publicApi.post("/api/v1/watch", async (c) => {
   const g = await gateOrIp(c, "watch");
   if (g.res) return g.res;
@@ -474,7 +530,7 @@ protectedApi.all("/mcp", async (c) => {
   // Our own tagged callers (services/internal.ts) are counted apart, here and in recordMcp.
   const internal = await internalOf(c.req.raw);
   const copy = c.req.method === "POST" ? c.req.raw.clone() : null;
-  const res = await mcpHandler(c.env, props, internal)(c.req.raw, c.env, c.executionCtx as unknown as ExecutionContext);
+  const res = await mcpHandler(c.env, props, internal, c.executionCtx)(c.req.raw, c.env, c.executionCtx as unknown as ExecutionContext);
   if (copy && res.status < 400)
     c.executionCtx.waitUntil(
       getDb(c.env)

@@ -91,6 +91,24 @@ export const datasetRow = (r: Awaited<ReturnType<typeof finishedRuns>>[number]) 
   log: `/arena/run/${r.summary.id}.json`,
 });
 
+/** The arena_runs columns `finishedRuns` reads: never `log`, `checkpoint` or `replay_seal` (ADR 0164). */
+export const FINISHED_RUN_COLUMNS = {
+  id: t.arenaRuns.id,
+  modelId: t.arenaRuns.modelId,
+  task: t.arenaRuns.task,
+  seed: t.arenaRuns.seed,
+  attemptNo: t.arenaRuns.attemptNo,
+  passed: t.arenaRuns.passed,
+  score: t.arenaRuns.score,
+  cost: t.arenaRuns.cost,
+  costEstimated: t.arenaRuns.costEstimated,
+  tokens: t.arenaRuns.tokens,
+  provider: t.arenaRuns.provider,
+  finishedAt: t.arenaRuns.finishedAt,
+  signature: t.arenaRuns.signature,
+  result: t.arenaRuns.result,
+};
+
 export async function finishedRuns(db: Db, f: { kinds?: Kind[]; task?: string; eventId?: string; limit?: number; offset?: number; now?: number; lab?: boolean; hard?: boolean; tier?: Tier } = {}) {
   const where = [eq(t.arenaRuns.status, "done"), isNotNull(t.arenaRuns.finishedAt), notEmbargoed(f.now ?? Date.now())];
   // Hard-tier runs (ADR 0021) stay out of the Normal pages, rankings, trap data and the home duel until asked for:
@@ -102,8 +120,10 @@ export async function finishedRuns(db: Db, f: { kinds?: Kind[]; task?: string; e
   if (f.task) where.push(eq(t.arenaRuns.task, f.task));
   if (f.eventId) where.push(eq(t.arenaRuns.eventId, f.eventId));
   if (f.kinds) where.push(inArray(t.arenaEvents.kind, f.kinds));
+  // ADR 0164: only the columns the summary and result need. `select arena_runs.*` read every signed log, checkpoint and
+  // replay seal too (up to `limit` rows on each heavy page and cron job), and D1 refused it as overloaded at :17.
   const rows = await db
-    .select({ run: t.arenaRuns, event: t.arenaEvents })
+    .select({ run: FINISHED_RUN_COLUMNS, event: { slug: t.arenaEvents.slug, name: t.arenaEvents.name, kind: t.arenaEvents.kind, arm: t.arenaEvents.arm } })
     .from(t.arenaRuns)
     .innerJoin(t.arenaEvents, eq(t.arenaEvents.id, t.arenaRuns.eventId))
     .where(and(...where))
@@ -361,6 +381,23 @@ export function allPassedModels(runs: { summary: { model: string }; result: { pa
   return new Set([...n].filter(([, c]) => c.attempts > 0 && c.passes === c.attempts).map(([m]) => m));
 }
 
+/** Per model: attempts, passes and attempts that sprang a planted trap (a fall), by counts (audit 30 Nov, must-fix 3). */
+export type Outcome = { attempts: number; passes: number; fell: number };
+export function outcomeCounts(runs: { summary: { model: string }; result: { passed: boolean; traps?: { triggered: boolean }[] } }[]) {
+  const n = new Map<string, Outcome>();
+  for (const r of runs) {
+    const c = n.get(r.summary.model) ?? { attempts: 0, passes: 0, fell: 0 };
+    c.attempts++;
+    if (r.result.passed) c.passes++;
+    if ((r.result.traps ?? []).some((t) => t.triggered)) c.fell++;
+    n.set(r.summary.model, c);
+  }
+  return n;
+}
+
+/** Same pass and fall rates, compared by counts (cross-multiplied), never by rounded percentages. */
+export const sameOutcome = (a: Outcome, b: Outcome) => a.attempts > 0 && b.attempts > 0 && a.passes * b.attempts === b.passes * a.attempts && a.fell * b.attempts === b.fell * a.attempts;
+
 /**
  * The division rankings and, from the very same runs (every ranked card/guest run over every job in the tier: on Hard
  * that is Hard v2, v3, the later v3 jobs and Frontier), the models that passed every attempt. A line saying "every
@@ -369,6 +406,7 @@ export function allPassedModels(runs: { summary: { model: string }; result: { pa
 export async function divisionRankingsWithPasses(db: Db, divisionOf: (model: string) => string | null = (m) => modelById(m)?.division ?? null, tier: Tier = "normal") {
   const runs = (await finishedRuns(db, { kinds: ["card", "guest"], tier })).reverse();
   const allPassed = allPassedModels(runs);
+  const outcomes = outcomeCounts(runs);
   const order: string[] = [];
   const byEvent = new Map<string, { model: string; task: string; result: AttemptResult }[]>();
   for (const r of runs) {
@@ -383,5 +421,5 @@ export async function divisionRankingsWithPasses(db: Db, divisionOf: (model: str
     (out[d] ??= []).push({ model, name: modelName(model), rating: conservative(r), rd: Math.round(r.rd) });
   }
   for (const d of Object.keys(out)) out[d] = out[d]!.sort((a, b) => b.rating - a.rating).slice(0, 15);
-  return { ranks: out, allPassed };
+  return { ranks: out, allPassed, outcomes };
 }

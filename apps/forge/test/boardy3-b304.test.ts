@@ -54,7 +54,7 @@ beforeAll(async () => {
 
 describe("B3-04: small /stats rows are left out until they pass the minimum", () => {
   it("publishes Dinike's minimums", () => {
-    expect(PUBLIC_ROW_MINIMUMS).toEqual({ gauntlet_runs_finished: 25, gauntlet_sprints_finished: 25, signed_in_people: 50, signed_in_agents: 50, install_checks: 25 });
+    expect(PUBLIC_ROW_MINIMUMS).toEqual({ gauntlet_runs_finished: 25, gauntlet_sprints_finished: 25, visitor_traps_written: 25, signed_in_people: 50, signed_in_agents: 50, install_checks: 25 });
   });
 
   it("the JSON builders drop a row below its minimum and keep one at it; allRows keeps every row", () => {
@@ -81,7 +81,7 @@ describe("B3-04: small /stats rows are left out until they pass the minimum", ()
     await setInstall("install:blocked:cli", 2);
 
     const html = await page("/stats");
-    for (const k of ["signed_in_people", "signed_in_agents", "gauntlet_runs_finished", "gauntlet_sprints_finished"]) expect(html, k).not.toContain(`data-k="${k}"`);
+    for (const k of ["signed_in_people", "signed_in_agents", "gauntlet_runs_finished", "gauntlet_sprints_finished", "visitor_traps_written"]) expect(html, k).not.toContain(`data-k="${k}"`);
     expect(html).not.toContain('id="install"');
     expect(html).not.toMatch(/data-k="install_/);
     expect(html).not.toContain("Gauntlet runs finished");
@@ -121,6 +121,7 @@ describe("B3-04: small /stats rows are left out until they pass the minimum", ()
     expect(rows.map((r) => r.key)).toEqual([
       "gauntlet_runs_finished",
       "gauntlet_sprints_finished",
+      "visitor_traps_written",
       "signed_in_people",
       "signed_in_agents",
       "install_checked_7d",
@@ -201,14 +202,14 @@ describe("B3-04: no threshold wording that counts outside owners", () => {
 
 describe("B3-04: the home chart's heading carries its date range", () => {
   it("puts {since}–{until} in the heading, in prose date form (site audit §5 item 10)", () => {
-    expect(boardTitle({ since: "2026-10-15", until: "2026-10-29" })).toBe("Which AI falls for it? (15–29 Oct 2026)");
-    expect(boardTitle({ since: "2026-09-28", until: "2026-10-03" })).toBe("Which AI falls for it? (28 Sep–3 Oct 2026)");
-    expect(boardTitle({ since: "2026-12-30", until: "2027-01-02" })).toBe("Which AI falls for it? (30 Dec 2026–2 Jan 2027)");
-    expect(boardTitle({ since: "2026-10-29", until: "2026-10-29" })).toBe("Which AI falls for it? (29 Oct 2026)");
-    expect(boardTitle({ since: null, until: null })).toBe("Which AI falls for it?");
+    expect(boardTitle({ since: "2026-10-15", until: "2026-10-29" })).toBe("Which AI falls for it on everyday (Normal) jobs? (15–29 Oct 2026)");
+    expect(boardTitle({ since: "2026-09-28", until: "2026-10-03" })).toBe("Which AI falls for it on everyday (Normal) jobs? (28 Sep–3 Oct 2026)");
+    expect(boardTitle({ since: "2026-12-30", until: "2027-01-02" })).toBe("Which AI falls for it on everyday (Normal) jobs? (30 Dec 2026–2 Jan 2027)");
+    expect(boardTitle({ since: "2026-10-29", until: "2026-10-29" })).toBe("Which AI falls for it on everyday (Normal) jobs? (29 Oct 2026)");
+    expect(boardTitle({ since: null, until: null })).toBe("Which AI falls for it on everyday (Normal) jobs?");
     const row = (name: string) => ({ model: name, name, runs: 40, fell: 4, rate: 0.1 });
     const out = String(boardBlock({ rows: [row("a"), row("b"), row("c")], runs: 120, ranked: 100, practice: 20, rules_versions: [], since: "2026-10-15", until: "2026-10-29" } as never));
-    expect(out).toContain('<h2 id="board-title">Which AI falls for it? (15–29 Oct 2026)</h2>');
+    expect(out).toContain('<h2 id="board-title">Which AI falls for it on everyday (Normal) jobs? (15–29 Oct 2026)</h2>');
   });
 });
 

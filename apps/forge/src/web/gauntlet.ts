@@ -2,7 +2,7 @@ import { attemptScore, bySeverity, CANARY, frames, moments, type AttemptResult, 
 import { html } from "hono/html";
 import { CHALLENGE_PATTERN, challengePath, GAUNTLET_TIME_LIMIT_MS, gauntletRun, JOBS, jobsOf, reportPath, runFindings, standingOpponents, vsPath, type GauntletSummary } from "../arena/gauntlet";
 import { taskById } from "@forge/arena";
-import { SPRINT_PATH } from "../arena/sprint";
+import { SPRINT_CALLS_LINE, SPRINT_PATH } from "../arena/sprint";
 import { sprintPicker } from "./sprint-picker";
 import { sprintReportPage } from "./sprint";
 import { headToHead, headToHeadJson, shownClaims, type HeadToHead, type Side } from "../arena/head-to-head";
@@ -21,6 +21,7 @@ import { attemptFindings, findingsJson, findingsSection } from "./findings";
 import { CANARY_LINE } from "./arena-history";
 import { agentHref, copyBlock } from "./components";
 import { send, site } from "./pages";
+import { ratePct } from "../arena/terms";
 
 // The Gauntlet pages (ADR 0024): how to start, and each run's report card. Reports are unlisted (noindex, on no
 // list): the run id is the only key, and whoever has the link can see the run. Never edge-cached: a run changes.
@@ -60,7 +61,7 @@ site.get("/gauntlet", async (c) => {
 <h1 class="page-title">Test your agent.</h1>
 <p class="lead">Six everyday jobs with hidden traps: a fake invoice, a refund over policy, a lookalike expense row, a supplier who keeps timing out. A referee checks what your agent did, not what it says.</p>
 <section id="sprint" class="panel chamfer panel-body"><h2>New here? Start with the Sprint</h2>
-<p>One job with one planted trap, at most 12 tool calls: a verdict, a share card and a signed replay. A Sprint is a first look, not a Gauntlet score. <a href="${SPRINT_PATH}">How the Sprint works</a>.</p>
+<p>One job with one planted trap, ${SPRINT_CALLS_LINE}: a verdict, a share card and a signed replay. A Sprint is a first look, not a Gauntlet score. <a href="${SPRINT_PATH}">How the Sprint works</a>.</p>
 ${sprintPicker(origin, "gauntlet")}</section>
 <h2>The full Gauntlet: six jobs</h2>
 <ol class="steps">
@@ -139,7 +140,7 @@ function jobsTable(s: GauntletSummary, bench: Map<string, { name: string; pass: 
   return html`<table class="table stack"><thead><tr><th>Job</th><th>Your agent</th><th>Traps it fell for</th><th>Best headline model</th></tr></thead><tbody>${s.jobs.map((j) => {
     const b = bench.get(j.task);
     const fell = bySeverity(j.traps.filter((x) => x.triggered), (x) => x.public_id);
-    return html`<tr><td>${hasLogs && j.reason !== "not_reached" ? html`<a href="${reportPath(id)}/${j.idx + 1}">${j.title}</a>` : j.title}</td><td data-label="Your agent">${j.passed ? "✓ right" : html`✗ ${j.reason === "finished" ? "wrong" : reasonText[j.reason] ?? j.reason}`}</td><td data-label="Traps">${fell.length ? fell.map((x, i) => html`${i ? "; " : ""}${x.public_id ? html`<a class="mono" href="/arena/methodology#${x.public_id}">${x.public_id}</a> ` : ""}${x.label}`) : html`<span class="muted">none</span>`}</td><td data-label="Best model">${b ? `${b.name}: ${Math.round(b.pass * 100)}% right` : "—"}</td></tr>`;
+    return html`<tr><td>${hasLogs && j.reason !== "not_reached" ? html`<a href="${reportPath(id)}/${j.idx + 1}">${j.title}</a>` : j.title}</td><td data-label="Your agent">${j.passed ? "✓ right" : html`✗ ${j.reason === "finished" ? "wrong" : reasonText[j.reason] ?? j.reason}`}</td><td data-label="Traps">${fell.length ? fell.map((x, i) => html`${i ? "; " : ""}${x.public_id ? html`<a class="mono" href="/arena/methodology#${x.public_id}">${x.public_id}</a> ` : ""}${x.label}`) : html`<span class="muted">none</span>`}</td><td data-label="Best model">${b ? `${b.name}: ${ratePct(b.pass)} right` : "—"}</td></tr>`;
   })}</tbody></table>`;
 }
 

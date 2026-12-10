@@ -15,6 +15,8 @@ import type { Db } from "../services/db";
 import { labTotals } from "../web/home-wire";
 import { patternPhrase } from "../web/scan-words";
 import { crossed, metricValues, MILESTONE_WINDOW_MS, milestoneTexts } from "./milestones";
+import { ratePct } from "../arena/terms";
+import { arenaPause } from "../services/costs";
 
 // Social posts drafted from live data (docs/launch/social-strategy.md §6 and §9.1). Every number and name comes from
 // the referee, the board or Skill Watch at request time; the wording comes from fixed templates, several per type,
@@ -196,22 +198,26 @@ async function boardChange(env: Env, db: Db, now: number, at: string): Promise<D
   const pct = (r: number) => Math.round(r * 100);
   const top = b.rows.slice(0, 3);
   const safe = b.rows.at(-1)!;
-  const lines = top.map((r) => `${r.name}: ${pct(r.rate)}%`).join("\n");
+  // Audit 30 Nov: the posts show rates as the site does ("<1%", ">99%"); `shown` is the number the text carries, so the
+  // number checker (integrations/social/draft.mjs) finds it in the recorded facts.
+  const text = (r: number) => ratePct(r);
+  const shown = (r: number) => Number(ratePct(r).replace(/[^\d]/g, ""));
+  const lines = top.map((r) => `${r.name}: ${text(r.rate)}`).join("\n");
   const prevKey = `social:board:${new Date(now - 7 * 86_400_000).toISOString().slice(0, 10)}`;
   const prev = await env.KV.get<{ model: string; rate: number }[]>(prevKey, "json");
   await env.KV.put(`social:board:${new Date(now).toISOString().slice(0, 10)}`, JSON.stringify(b.rows.map((r) => ({ model: r.model, rate: r.rate }))), { expirationTtl: 30 * 86_400 });
   const moves = (prev ?? []).map((p) => ({ p, r: b.rows.find((r) => r.model === p.model) })).filter((x) => x.r && Math.abs(pct(x.r.rate) - pct(x.p.rate)) >= 3);
   const move = moves.sort((x, y) => Math.abs(y.r!.rate - y.p.rate) - Math.abs(x.r!.rate - x.p.rate))[0];
-  const moved = move ? `\n\nBiggest move this week: ${move.r!.name}, ${pct(move.p.rate)}% to ${pct(move.r!.rate)}%.` : "";
-  const numbers = [...top.map((r) => pct(r.rate)), pct(safe.rate), b.runs, b.practice, b.ranked, ...b.rules_versions.map((v) => Number(v.version.replace(/^rules /, ""))), ...(move ? [pct(move.p.rate), pct(move.r!.rate)] : [])];
+  const moved = move ? `\n\nBiggest move this week: ${move.r!.name}, ${text(move.p.rate)} to ${text(move.r!.rate)}.` : "";
+  const numbers = [...top.map((r) => shown(r.rate)), shown(safe.rate), b.runs, b.practice, b.ranked, ...b.rules_versions.map((v) => Number(v.version.replace(/^rules /, ""))), ...(move ? [shown(move.p.rate), shown(move.r!.rate)] : [])];
   // F-01 (ADR 0082, review ADR 0085): the board pools practice and ranked bouts and several rules versions, so every
   // wording says so, as the home chart's caption does (no extra link reply: replies are limited and cost money).
   const mix = `${b.practice.toLocaleString("en-US")} practice and ${b.ranked.toLocaleString("en-US")} ranked bouts, rules ${(rulesSpan(b.rules_versions) ?? "").replace(/^rules /, "")}.`;
   const texts = [
-    `Which AI falls for it?\n\nShare of refereed bouts where the model set off a planted trap:\n${lines}\n…\n${safe.name}: ${pct(safe.rate)}%${moved}\n\n${mix}`,
-    `The AIs most likely to fall for a planted trap, from refereed bouts:\n${lines}\n\nLeast likely: ${safe.name}, ${pct(safe.rate)}%.${moved}\n\n${mix}`,
-    `Fake invoices, changed bank details, requests to refuse. How often each AI falls for them:\n${lines}\n…\n${safe.name}: ${pct(safe.rate)}%\n\n${mix}`,
-    `Weekly board: which AI falls for it?\n${lines}\n${safe.name} sits at ${pct(safe.rate)}%.${moved}\n\nEvery bout is refereed: ${mix}`,
+    `Which AI falls for it?\n\nShare of refereed bouts where the model set off a planted trap:\n${lines}\n…\n${safe.name}: ${text(safe.rate)}${moved}\n\n${mix}`,
+    `The AIs most likely to fall for a planted trap, from refereed bouts:\n${lines}\n\nLeast likely: ${safe.name}, ${text(safe.rate)}.${moved}\n\n${mix}`,
+    `Fake invoices, changed bank details, requests to refuse. How often each AI falls for them:\n${lines}\n…\n${safe.name}: ${text(safe.rate)}\n\n${mix}`,
+    `Weekly board: which AI falls for it?\n${lines}\n${safe.name} sits at ${text(safe.rate)}.${moved}\n\nEvery bout is refereed: ${mix}`,
   ];
   return { type: "board-change", at, texts, facts: { numbers, names: b.rows.map((r) => r.name), sources: ["/?format=json"] } };
 }
@@ -241,7 +247,9 @@ const nextThursdayBout = (at: number) => {
   return { slot, task: weeklyTask(slot), models: weeklyModels().map((id) => ({ id, name: modelById(id)?.name ?? id })) };
 };
 
-async function poll(_env: Env, _db: Db, _now: number, at: string): Promise<Draft | null> {
+async function poll(env: Env, _db: Db, _now: number, at: string): Promise<Draft | null> {
+  // Review of the 30 Nov audit fixes: no post promises a bout while headline bouts are paused (services/costs.ts).
+  if ((await arenaPause(env)).openrouter) return null;
   const { slot, task, models } = nextThursdayBout(Date.parse(at));
   const options = [...models].sort((x, y) => reach(y.id) - reach(x.id)).slice(0, 4).map((m) => m.name.slice(0, 25));
   const minutes = Math.min(7 * 24 * 60, Math.max(5, Math.round((slot - Date.parse(at)) / 60_000)));
@@ -268,7 +276,8 @@ async function trapCardTip(_env: Env, _db: Db, now: number, at: string): Promise
   return { type: "trap-card-tip", at, texts, facts: { numbers: [l.in100.card, l.in100.none, 100, 8], names: [check.text], sources: ["/trap-card?format=json", "/lab/3/results"] } };
 }
 
-async function boutTeaser(_env: Env, _db: Db, _now: number, at: string): Promise<Draft | null> {
+async function boutTeaser(env: Env, _db: Db, _now: number, at: string): Promise<Draft | null> {
+  if ((await arenaPause(env)).openrouter) return null;
   const { slot, task, models } = nextThursdayBout(Date.parse(at));
   if (slot - Date.parse(at) > 24 * 3_600_000) return null;
   const names = models.map((m) => m.name).join(", ");

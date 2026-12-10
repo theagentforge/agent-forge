@@ -44,4 +44,18 @@ describe("verdict strings", () => {
       "[F–] · not enough reports yet (0 of 5) · unknown tool · no field reports yet",
     );
   });
+  // Audit 30 Nov (must-fix 5): the line says what the advisory lookup found, as the API's fields do; never "safe".
+  it("a tool with no reports says whether advisories were checked and what matched", () => {
+    const unknown = { ...base, known: false, tool: { id: "npm:express" }, version: "5.3.0", forge_score: null, distinct_owners: 0, verified_owners: 0, page_url: null };
+    expect(verdictLine({ ...unknown, security_status: "clear", advisories_checked: true, public_signals_summary: { advisories: [], total: 0 } })).toBe(
+      "[F–] · not enough reports yet (0 of 5) · npm:express@5.3.0 · no field reports yet · advisories checked (OSV): none match 5.3.0",
+    );
+    expect(verdictLine({ ...unknown, security_status: "unknown", advisories_checked: false, public_signals_summary: null })).toBe(
+      "[F–] · not enough reports yet (0 of 5) · npm:express@5.3.0 · no field reports yet · advisories not checked",
+    );
+    expect(verdictLine({ ...unknown, version: null, security_status: "unknown", advisories_checked: true, public_signals_summary: { advisories: [{ id: "GHSA-x", kind: "vulnerability" }], total: 3 } })).toContain("3 published advisories (OSV) for some versions");
+    // An answer from before advisories_checked existed reads as before.
+    expect(verdictLine({ ...unknown, security_status: "unknown", public_signals_summary: null })).toBe("[F–] · not enough reports yet (0 of 5) · npm:express@5.3.0 · no field reports yet");
+    for (const c of [true, false]) expect(verdictLine({ ...unknown, security_status: "clear", advisories_checked: c, public_signals_summary: { advisories: [] } }).toLowerCase()).not.toMatch(/\bsafe\b/);
+  });
 });

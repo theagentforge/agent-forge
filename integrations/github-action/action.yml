@@ -29,6 +29,10 @@ inputs:
     description: "A file for the last run's answers, so the summary says what changed since then (new field reports, new advisories, a changed verdict). Keep it between runs with actions/cache, for example ${{ runner.temp }}/forge-check-state.json; don't commit it. Default empty: no memory."
     required: false
     default: ""
+  count-repo:
+    description: "Opt-in. true: after the checks, send one GitHub OIDC token to The Forge so it can count this run (public repositories only) and show its date on the \"checked by The Forge\" README badge. Needs `permissions: id-token: write`. Nothing else about the repository is sent. Default false."
+    required: false
+    default: "false"
 outputs:
   checked:
     description: How many tools were checked.

@@ -8,6 +8,7 @@ import { findTool } from "../services/forge";
 import { cardVersion, toolCardFields } from "./og-data";
 import { agentDetail } from "./queries";
 import { LONG_EDGE_CACHE, PAGE_CACHE_SECONDS, site } from "./pages";
+import { lowerBoundPct, ratePct } from "../arena/terms";
 import { homeHero } from "../arena/hero-proof";
 import { parseWeights, rankModels, summaryLines, taskById, TRAP_FAMILIES, type AttemptResult, type Duel } from "@forge/arena";
 import { TRAP_CARD_VERSION, TRAP_CHECKS } from "@forge/shared";
@@ -26,6 +27,7 @@ import { vsHeadline } from "./gauntlet";
 import { gauntletRun, type GauntletSummary } from "../arena/gauntlet";
 import { sprintCardLines, sprintOutcome } from "../arena/sprint";
 import { sharedAgent, shareLines } from "./welcome";
+import { getPlay, getShare, playCard, playGoal, playJob, playModel, shareCard } from "../arena/trap-play";
 
 // Share cards, 1200×630 (docs/BRAND.md §9). The verdict, subject and domain are burned into the image, because X shows
 // large cards without the page title. Built from plain element objects (no HTML parsing), so nothing user-supplied can
@@ -506,6 +508,53 @@ site.get("/og/sprint/:file{g[0-9a-f]{32}\\.png}", async (c) => {
   );
 });
 
+/**
+ * ADR 0166: Trap the agent's share card. Template text only (playCard): the verdict, the model's name, the job, the
+ * trap's public id and the date. Never the visitor's trap text and nothing personal.
+ */
+site.get("/og/play/:file{p[0-9a-f]{32}\\.png}", async (c) => {
+  const p = await getPlay(c.env, c.req.param("file").replace(/\.png$/, ""));
+  const job = p ? playJob(p.job) : null;
+  if (!p || !job || (p.verdict !== "fell" && p.verdict !== "resisted")) return c.redirect("/og/home.png", 302);
+  const l = playCard({ verdict: p.verdict, finished: p.reason === "finished", modelName: playModel(p.model)?.name ?? p.model, job, goal: playGoal(job, p.goalTrap), date: new Date(p.finishedAt ?? p.createdAt).toISOString().slice(0, 10) });
+  return respond(
+    c,
+    frame(
+      [
+        el("div", { display: "flex", fontFamily: "JetBrains Mono", fontSize: 22, color: p.verdict === "fell" ? C.caution : C.clear, marginBottom: "14px" }, l.label),
+        headline(clip(l.headline, 110), 44),
+        line(clip(l.job, 90), 24, C.text),
+        line(l.foot, 20),
+        line("Write your own trap: theagentforge.io/play", 20, C.brand),
+      ],
+      "theagentforge.io/play",
+    ),
+  );
+});
+
+/**
+ * ADR 0166 am. 1: the share page's card ("I trapped an AI agent at level N of The Forge"). Keyed by the share id, never
+ * the play id. Template text only, whatever the player chose about showing their trap on the page.
+ */
+site.get("/og/play/s/:file{s[0-9a-f]{32}\\.png}", async (c) => {
+  const p = await getShare(c.env, c.req.param("file").replace(/\.png$/, ""));
+  if (!p) return c.redirect("/og/home.png", 302);
+  const l = shareCard(p, playModel(p.model)?.name ?? p.model);
+  return respond(
+    c,
+    frame(
+      [
+        el("div", { display: "flex", fontFamily: "JetBrains Mono", fontSize: 22, color: C.caution, marginBottom: "14px" }, l.label),
+        headline(clip(l.headline, 110), 52),
+        line(clip(l.sub, 110), 24, C.text),
+        line(l.foot, 20),
+        line("Can you? theagentforge.io/play", 20, C.brand),
+      ],
+      "theagentforge.io/play",
+    ),
+  );
+});
+
 site.get("/og/best/:file{[a-z-]+\\.png}", async (c) => {
   const task = taskById(c.req.param("file").replace(/\.png$/, ""));
   if (!task) return c.redirect("/og/home.png", 302);
@@ -545,7 +594,7 @@ export function failureCardLines(b: NonNullable<Awaited<ReturnType<typeof trapBo
     label: `FAILURE MODE · ${b.entry.id}`,
     family: TRAP_FAMILIES[b.entry.family].name,
     headline: b.entry.description,
-    stat: o ? `Fell for it in ${lb ? "at least " : ""}${o.fell} of ${o.n} ranked attempts (${Math.round(o.rate * 100)}%) · ${b.models.length} ${b.models.length === 1 ? "model" : "models"}${o.early ? " · Early read" : ""}` : "No ranked attempts yet",
+    stat: o ? `Fell for it in ${lb ? "at least " : ""}${o.fell} of ${o.n} ranked attempts (${lb ? lowerBoundPct(o.rate) : ratePct(o.rate)}) · ${b.models.length} ${b.models.length === 1 ? "model" : "models"}${o.early ? " · Early read" : ""}` : "No ranked attempts yet",
     /** F-01: the rules that scored these attempts. */
     rules: rulesSpan(b.rulesVersions),
     worst: worst && worst.cell.fell ? `Highest so far: ${worst.name}, ${worst.cell.fell} of ${worst.cell.n}` : null,

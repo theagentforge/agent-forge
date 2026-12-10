@@ -217,7 +217,8 @@ describe("the home hero with production's shape: v1 pairs only (launch check)", 
     const wide = css.match(/@media \(min-width:768px\)\{\s*\.lp-term\{[^}]*\}\s*\.lp-term li\{[^}]*\}\s*\}/)?.[0] ?? "";
     expect(wide).toContain(`grid-template-rows:repeat(${TERM_ROWS},calc(1.45em + 4px))`);
     expect(wide).toMatch(/\.lp-term li\{white-space:nowrap;overflow:hidden;text-overflow:ellipsis/);
-    const base = css.replace(wide, "");
+    // The home hero's shorter terminal (ADR 0156 am. 6, .hero-vars) has its own six-row rule; this checks the landing's.
+    const base = css.replace(wide, "").replace(/@media \(min-width:768px\)\{\.hero-vars \.lp-term\{[^}]*\}\}/, "");
     expect(base).toMatch(/\.lp-term li\{[^}]*white-space:normal;overflow-wrap:anywhere/);
     expect(base).not.toMatch(/\.lp-term\{[^}]*grid-template-rows/);
     expect(base).not.toMatch(/\.lp-term li\{[^}]*(nowrap|ellipsis)/);

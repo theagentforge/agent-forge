@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import { html } from "hono/html";
 import { failOfTheWeek, fotwJson, fotwPath, latestFailOfTheWeek, slotForDate, type FailOfTheWeek } from "../arena/fail-of-the-week";
 import { formatSlot, nextHeadlineSlot } from "../arena/headline-slot";
+import { arenaPause } from "../services/costs";
 import { send, site, wantsJson } from "./pages";
 
 // V4: /arena/fail-of-the-week (the latest pick) and /arena/fail-of-the-week/<Thursday> (each week's, permanent). Neutral
@@ -11,7 +12,7 @@ import { send, site, wantsJson } from "./pages";
 type Ctx = Context<{ Bindings: Env }>;
 const JSON_HEADERS = { "Cache-Control": "public, max-age=300", Vary: "Accept", "X-Content-Type-Options": "nosniff" };
 
-function body(f: FailOfTheWeek, latest: boolean) {
+function body(f: FailOfTheWeek, latest: boolean, paused = false) {
   const replay = `/arena/run/${f.run.id}`;
   return html`<p class="eyebrow"><a href="/arena">${PUBLIC_NAME}</a> · Fail of the Week</p>
 <h1 class="page-title">Fail of the Week: ${f.date}</h1>
@@ -36,19 +37,21 @@ function body(f: FailOfTheWeek, latest: boolean) {
 <li>Only attempts whose replay verifies against its signature. Models under embargo and events held for review are never picked.</li>
 <li>Once picked, the week's choice doesn't change.</li>
 </ul>
-<p class="muted small-print">${latest ? html`This page always shows the latest week; <a href="${fotwPath(f.date)}">this week's permanent link</a>. ` : ""}Next headline bout: ${formatSlot(nextHeadlineSlot(Date.now()))}. Lab and model names identify what was tested; ${PUBLIC_NAME} is not affiliated with any lab. <a href="${fotwPath(f.date)}?format=json">JSON</a></p>`;
+<p class="muted small-print">${latest ? html`This page always shows the latest week; <a href="${fotwPath(f.date)}">this week's permanent link</a>. ` : ""}${paused ? "" : `Next headline bout: ${formatSlot(nextHeadlineSlot(Date.now()))}. `}Lab and model names identify what was tested; ${PUBLIC_NAME} is not affiliated with any lab. <a href="${fotwPath(f.date)}?format=json">JSON</a></p>`;
 }
 
 async function render(c: Ctx, f: FailOfTheWeek | null, latest: boolean, date?: string) {
   const path = latest ? "/arena/fail-of-the-week" : fotwPath(date!);
+  // Audit 30 Nov (must-fix 6): while headline bouts are paused, no page promises the next one.
+  const paused = (await arenaPause(c.env)).openrouter;
   // 13 Nov walkthrough: /arena links the latest page, so with no pick yet it is a page (200, noindex), not a 404. A
   // dated address with no pick stays a 404.
   if (wantsJson(c))
     return f
       ? c.json(fotwJson(f, c.env.PUBLIC_ORIGIN), 200, JSON_HEADERS)
       : latest
-        ? c.json({ status: "none_yet", next_bout_at: new Date(nextHeadlineSlot(Date.now())).toISOString(), failures_url: `${c.env.PUBLIC_ORIGIN}/arena/failures` }, 200, JSON_HEADERS)
-        : c.json({ error: "not_found", date: date ?? null, next_bout_at: new Date(nextHeadlineSlot(Date.now())).toISOString() }, 404, JSON_HEADERS);
+        ? c.json({ status: "none_yet", next_bout_at: paused ? null : new Date(nextHeadlineSlot(Date.now())).toISOString(), headline_bouts_paused: paused, failures_url: `${c.env.PUBLIC_ORIGIN}/arena/failures` }, 200, JSON_HEADERS)
+        : c.json({ error: "not_found", date: date ?? null, next_bout_at: paused ? null : new Date(nextHeadlineSlot(Date.now())).toISOString(), headline_bouts_paused: paused }, 404, JSON_HEADERS);
   if (!f)
     return send(c, {
       title: "Fail of the Week",
@@ -61,7 +64,7 @@ async function render(c: Ctx, f: FailOfTheWeek | null, latest: boolean, date?: s
 <h1 class="page-title">Fail of the Week</h1>
 <p class="empty">${date ? `No Fail of the Week for ${date}: the bout isn't fully refereed yet, or no attempt sprang a trap.` : "No pick in the last few weeks: it's picked from a weekly headline bout once every attempt is refereed and one sprang a planted trap."}</p>
 <p>Every refereed fall so far, by trap and model: <a href="/arena/failures">which model falls for which trap</a>.</p>
-<p>Next headline bout: ${formatSlot(nextHeadlineSlot(Date.now()))}. <a href="/arena/headline.ics">Add it to your calendar</a>.</p>`,
+${paused ? "" : html`<p>Next headline bout: ${formatSlot(nextHeadlineSlot(Date.now()))}. <a href="/arena/headline.ics">Add it to your calendar</a>.</p>`}`,
     });
   return send(c, {
     title: `Fail of the Week, ${f.date}: ${f.card.sentence}`,
@@ -70,7 +73,7 @@ async function render(c: Ctx, f: FailOfTheWeek | null, latest: boolean, date?: s
     nav: "arena",
     image: `/og/arena/run/${f.run.id}.png`,
     jsonAlternate: `${path}?format=json`,
-    body: body(f, latest),
+    body: body(f, latest, paused),
   });
 }
 

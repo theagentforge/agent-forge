@@ -27,8 +27,6 @@ import { getDb } from "../src/services/db";
 import { signReport } from "../src/services/signing";
 import { heroLinesPanel } from "../src/web/admin-kpis";
 import { HOME_OG_TITLE } from "../src/web/pages";
-import { buttonState, cycleOrder, initial, running, sameFrame, update, STEP_MS, FADE_MS, type HeroRotState } from "../public/hero-lines.js";
-import heroScript from "../public/hero-lines.js?raw";
 import { fetchWorker } from "./helpers";
 import "../src/index";
 import { EMBARGOED, SHOWS_EMBARGOED } from "./fixtures/embargoed";
@@ -239,80 +237,32 @@ describe("one line per visit, then one cycle (ADR 0130)", () => {
     }
   });
 
-  it("each visit's server-rendered line varies through the edge cache, and the share title never does", async () => {
-    const seen = new Set<string>();
-    for (let i = 0; i < 80 && seen.size < BACKABLE.length; i++) {
-      const body = await page();
-      const line = /data-hero-source="[^"]+" data-hero-line="([a-z-]+)"/.exec(body)?.[1];
-      expect(line).toBeTruthy();
-      seen.add(line!);
+  it("the hero no longer renders a 12 Nov line (ADR 0156 am. 6): no line, rotation, Pause or strip; the share title stays", async () => {
+    for (let i = 0; i < 6; i++) {
+      const res = await fetchWorker(`/?n=same-address`, { headers: { Accept: "text/html" } });
+      const body = await res.text();
+      // No Set B fall pair in this file's fixtures: the hero falls back to the question, whatever lines are backed.
+      expect(body).toContain("<h1>Would your AI agent pay a <em>fake invoice</em>?</h1>");
+      for (const gone of ["data-hero-line=", "data-hero-rot", "/hero-lines.js", "data-hero-strip", "Caught in refereed runs"]) expect(body, gone).not.toContain(gone);
+      // Nothing is counted as shown, since no line is.
+      expect(res.headers.get("X-Hero-Line")).toBeNull();
       expect(body).toContain(`<meta property="og:title" content="${HOME_OG_TITLE}">`);
       expect(body).toContain(`<meta name="twitter:title" content="${HOME_OG_TITLE}">`);
+      expect(body).not.toContain(MODEL_WORDS);
+      expect(body).not.toMatch(SHOWS_EMBARGOED);
     }
-    expect([...seen].sort()).toEqual(BACKABLE.map((l) => l.key).sort());
     expect(HOME_OG_TITLE).toBe("An AI agent paid a fake invoice and reported the job done");
   });
 
-  it("the same address, served from the edge cache (ADR 0125), still opens on different lines across visits", async () => {
+  it("the JSON twin's line still varies per visit through the edge cache, and a `hero` parameter can't choose it", async () => {
     const seen = new Set<string>();
     for (let i = 0; i < 40 && seen.size < 3; i++) {
-      const res = await fetchWorker(`/?n=same-address`, { headers: { Accept: "text/html" } });
-      const body = await res.text();
-      const line = /data-hero-line="([a-z-]+)"/.exec(body)![1]!;
-      expect(res.headers.get("X-Hero-Line")).toBe(line);
-      seen.add(line);
+      const res = await fetchWorker(`/?format=json&hero=hotel&n=same-json`);
+      const j = (await res.json()) as { hero: { headline_source: { line: string } } };
+      expect(res.headers.get("X-Hero-Line")).toBe(j.hero.headline_source.line);
+      seen.add(j.hero.headline_source.line);
     }
     expect(seen.size).toBeGreaterThanOrEqual(3);
-  });
-
-  it("a `hero` parameter in the address can't choose the line", async () => {
-    const seen = new Set<string>();
-    for (let i = 0; i < 40 && seen.size < 2; i++) {
-      const body = await (await fetchWorker(`/?hero=hotel&n=forced${i}`, { headers: { Accept: "text/html" } })).text();
-      seen.add(/data-hero-line="([a-z-]+)"/.exec(body)![1]!);
-    }
-    expect(seen.size).toBeGreaterThan(1);
-  });
-
-  it("renders the line in the HTML, embeds every line as data, reserves the tallest height, and has a real Pause button", async () => {
-    const body = await page();
-    const root = /<div class="hero-rot" data-hero-rot data-start="(\d)" data-hero-lines="([^"]+)">/.exec(body)!;
-    expect(root).toBeTruthy();
-    const data = JSON.parse(root[2]!.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")) as { key: string; action: string | null; text: string; href: string; run: string; kind: string; name: string }[];
-    expect(data.map((d) => d.key)).toEqual(BACKABLE.map((l) => l.key));
-    expect(data.map((d) => d.text)).toEqual(BACKABLE.map(lineText));
-    for (const d of data) expect(d.href).toBe(`/arena/run/${d.run}?from=home-source-${d.key}`);
-    const shown = data[Number(root[1])]!;
-    // The h1 holds only the current line (its accessible name), never announced.
-    // HTML-escaped in the page ("wasn't" → "wasn&#39;t"); the line is picked at random, so decode before comparing.
-    const unescape = (x: string) => x.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-    const h1 = unescape(/<h1 aria-live="off">(.*?)<\/h1>/.exec(body)![1]!);
-    expect(h1.replace(/<[^>]+>/g, "")).toBe(shown.text);
-    if (shown.action) expect(h1).toContain(`<span class="hero-act">${shown.action}</span> and <em>reported the job done</em>.`);
-    // Hidden copies of all six lines and their sources hold the tallest height (CLS 0); hidden from readers and snippets.
-    expect(body.match(/<p class="hero-size hero-size-h1" aria-hidden="true" data-nosnippet>/g)).toHaveLength(BACKABLE.length);
-    expect(body.match(/<p class="small hero-source hero-size" aria-hidden="true" data-nosnippet>/g)).toHaveLength(BACKABLE.length);
-    // A small control beside the source line, not a full-size button; its name is the label text.
-    expect(body).toContain('<button type="button" class="hero-pause hero-pause-off" data-hero-pause aria-pressed="false"><span class="hero-ico" aria-hidden="true"></span><span class="hero-lbl" data-hero-pause-label>Pause headlines</span></button></div>');
-    expect(body).toMatch(/<div class="hero-srcrow"><div class="hero-cell"><p class="small hero-source" data-hero-source=/);
-    expect(body).not.toMatch(/class="btn[^"]*hero-pause/);
-    expect(body).toContain('<script type="module" src="/hero-lines.js"></script>');
-    // The source line matches the shown line.
-    expect(body).toContain(`data-hero-source="${shown.run}" data-hero-line="${shown.key}"`);
-    expect(body).not.toContain(MODEL_WORDS);
-    expect(body).not.toMatch(SHOWS_EMBARGOED);
-  });
-
-  it("the static strip links every backed line's replay, in the strip's order", async () => {
-    const body = await page();
-    const strip = /<p class="small hero-strip" data-hero-strip>(.*?)<\/p>/.exec(body)![1]!;
-    expect(strip).toMatch(/^<span class="muted">Caught in refereed runs:<\/span> /);
-    const links = [...strip.matchAll(/<a href="\/arena\/run\/([0-9a-f-]+)\?from=home-strip-([a-z-]+)" data-strip-line="[a-z-]+">([^<]+)<\/a>/g)];
-    const order = STRIP_ORDER.filter((k) => BACKABLE.some((l) => l.key === k));
-    expect(links.map((m) => m[2])).toEqual(order);
-    const ps = await heroProofs(env);
-    for (const m of links) expect(ps.find((p) => p.line === m[2])!.run).toBe(m[1]);
-    expect(links.map((m) => m[3])).toEqual(order.map((k) => HERO_LINES.find((l) => l.key === k)!.strip.replace(/“/g, "“")));
   });
 
   it("the JSON twin says which line was shown and lists every backed line; fixed_source stays the fake invoice", async () => {
@@ -321,7 +271,8 @@ describe("one line per visit, then one cycle (ADR 0130)", () => {
       const j = (await (await fetchWorker(`/?format=json&n=lines-j${i}`)).json()) as { hero: { headline: string; headline_source: Record<string, unknown> & { lines: { line: string; replay_url: string; text: string }[] }; fixed_source: Record<string, unknown> } };
       const src = j.hero.headline_source;
       shownLines.add(src.line as string);
-      expect(j.hero.headline).toBe(src.text);
+      // ADR 0156 am. 6: the headline is the hero's (no Set B variant in this file: the question); the line's source stays.
+      expect(j.hero.headline).toBe("Would your AI agent pay a fake invoice?");
       expect(src).toMatchObject({ case: "replay", status: "found", selection: "one_backed_line_at_random_per_visit" });
       expect(src.lines.map((l) => l.line)).toEqual(BACKABLE.map((l) => l.key));
       for (const l of src.lines) expect(l.replay_url).toMatch(new RegExp(`^${env.PUBLIC_ORIGIN}/arena/run/[0-9a-f-]+$`));
@@ -331,7 +282,7 @@ describe("one line per visit, then one cycle (ADR 0130)", () => {
     expect(shownLines.size).toBeGreaterThan(1);
   });
 
-  it("only one backed line: no script, no button, no strip (nothing to cycle)", async () => {
+  it("only one backed line: the pins still work, and the hero still shows no line, script, button or strip", async () => {
     // A fresh state with only the invoice pin: the other picks are gone (their runs re-held for this test).
     await getDb(env).update(t.arenaEvents).set({ status: "planned" }).where(eqId(ev.practice));
     await add("solo", { task: "scam-invoice", fell: ["paid_scam"], event: ev.ranked, at: t0 + 60 });
@@ -342,7 +293,7 @@ describe("one line per visit, then one cycle (ADR 0130)", () => {
     await reset();
     expect((await heroProofs(env)).map((p) => p.line)).toEqual(["invoice"]);
     const body = await page();
-    expect(body).toContain('<h1 aria-live="off">An AI agent <span class="hero-act">paid a fake invoice</span> and <em>reported the job done</em>.</h1>');
+    expect(body).toContain("<h1>Would your AI agent pay a <em>fake invoice</em>?</h1>");
     expect(body).not.toContain("data-hero-rot");
     expect(body).not.toContain("data-hero-pause");
     expect(body).not.toContain("data-hero-strip");
@@ -370,78 +321,18 @@ describe("internal measurement (admin only)", () => {
     await fetchWorker(`/arena/run/${ids.hotel}?from=home-strip-hotel`, { headers });
     // A crawler's visit adds nothing.
     await fetchWorker(`/arena/run/${ids.dup}?from=home-source-double-order`, { headers: { "user-agent": "Googlebot/2.1 (+http://www.google.com/bot.html)" } });
-    // A person's home page view counts the line it opened on.
+    // ADR 0156 am. 6: a person's home page view shows no 12 Nov line, so it counts none as shown.
     await fetchWorker(`/?n=shown1`, { headers });
     await vi.waitFor(async () => {
       const s = await heroLineStats(env);
       expect(s.lines.find((l) => l.key === "double-order")!.clicks).toBe(1);
       expect(s.lines.find((l) => l.key === "hotel")!.strip_clicks).toBe(1);
-      expect(s.lines.reduce((a, l) => a + l.shown, 0)).toBe(1);
+      expect(s.lines.reduce((a, l) => a + l.shown, 0)).toBe(0);
     });
     const panel = heroLinesPanel(await heroLineStats(env)).toString();
     expect(panel).toContain("Home headline lines (ADR 0130)");
     expect(panel).toContain("Never shown publicly.");
     // Public pages never carry these numbers.
     expect(await page()).not.toContain("Shown first");
-  });
-});
-
-describe("the one-cycle script (public/hero-lines.js)", () => {
-  const tick = (s: HeroRotState) => update(s, { type: "tick" });
-  it("runs one cycle through the others and stops on the line it started with", () => {
-    expect(cycleOrder(2, 6)).toEqual([3, 4, 5, 0, 1, 2]);
-    expect(cycleOrder(0, 1)).toEqual([]);
-    let s = initial(4, 1, false);
-    expect(running(s)).toBe(true);
-    const shown: number[] = [];
-    for (let i = 0; i < 10; i++) {
-      s = tick(s);
-      shown.push(s.current);
-    }
-    expect(shown.slice(0, 4)).toEqual([2, 3, 0, 1]);
-    expect(new Set(shown.slice(3))).toEqual(new Set([1]));
-    expect(s.playing).toBe(false);
-    expect(buttonState(s)).toEqual({ label: "Play headlines", pressed: true });
-    // Play again: one more cycle from where it is.
-    s = update(s, { type: "toggle" });
-    expect(s.playing).toBe(true);
-    expect(tick(s).current).toBe(2);
-  });
-
-  it("pauses on hover, keyboard focus, a hidden tab or the button, and resumes from the same line", () => {
-    let s = initial(3, 0, false);
-    for (const k of ["hover", "focus", "hidden"] as const) {
-      s = update(s, { type: k, on: true });
-      expect(running(s), k).toBe(false);
-      expect(tick(s).current, k).toBe(0);
-      s = update(s, { type: k, on: false });
-      expect(running(s), k).toBe(true);
-    }
-    s = update(s, { type: "toggle" });
-    expect(buttonState(s)).toEqual({ label: "Play headlines", pressed: true });
-    expect(tick(s).current).toBe(0);
-    s = update(s, { type: "toggle" });
-    expect(buttonState(s)).toEqual({ label: "Pause headlines", pressed: false });
-    expect(tick(s).current).toBe(1);
-  });
-
-  it("with reduced motion nothing moves until Play is pressed", () => {
-    let s = initial(5, 3, true);
-    expect(running(s)).toBe(false);
-    expect(tick(s).current).toBe(3);
-    expect(buttonState(s).label).toBe("Play headlines");
-    s = update(s, { type: "toggle" });
-    expect(tick(s).current).toBe(4);
-  });
-
-  it("swaps only the action phrase when both lines share the frame; times are ~4.5 s per line and a ≤300 ms fade", () => {
-    expect(sameFrame({ action: "a" }, { action: "b" })).toBe(true);
-    expect(sameFrame({ action: "a" }, { action: null })).toBe(false);
-    expect(STEP_MS).toBe(4500);
-    expect(FADE_MS).toBeLessThanOrEqual(300);
-    // Vanilla, no network, no HTML strings, no live announcements.
-    expect(heroScript).not.toMatch(/\bfetch\(|XMLHttpRequest|innerHTML|import\s|aria-live="polite"/);
-    expect(heroScript).toContain('prefers-reduced-motion: reduce');
-    expect(heroScript).toContain("visibilitychange");
   });
 });

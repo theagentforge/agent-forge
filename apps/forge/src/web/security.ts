@@ -5,9 +5,10 @@ import { contaminationStatus, eventWorlds, refereeAudit, TRAP_SET, trapSetEntrie
 import { businessBoard, cellJson, MIN_CELL_ATTEMPTS, type BizCell, type BusinessBoard } from "../arena/business";
 import { JOBS } from "../arena/gauntlet";
 import { formatSlot, nextHeadlineSlot } from "../arena/headline-slot";
-import { EXPERIMENTS, intervalText, pText, type Experiment } from "./experiments";
+import { EXPERIMENTS, intervalText, pText, sizeText, type Experiment } from "./experiments";
 import { heldOutGap, weeklyPooledGap } from "../arena/holdout";
-import { latestHardSummary, type FallSummary } from "../arena/results";
+import { arenaPause } from "../services/costs";
+import { latestHardSummary, type LeadSummary } from "../arena/results";
 import { refereeValidity } from "../arena/research-validity";
 import { getDb } from "../services/db";
 import { REPLAY_V2_FROM } from "../services/replay-keys";
@@ -16,6 +17,9 @@ import { NOTICE_DAYS, RESULTS_POLICY_PATH, RESULTS_POLICY_VERSION } from "./resu
 import { more } from "./components";
 import { send, sendJson, site, wantsJson } from "./pages";
 import { VERIFY_CLI_VERSION, verifyCommand } from "./replay-verify";
+import { ratePct } from "../arena/terms";
+import { rulesSpan } from "../arena/rules-label";
+import { partialJobs, scopeText } from "../arena/current-rules";
 
 // /security (Boardy item 5, plan W1.3): the page for a buyer who secures AI agents (head of platform, trust and safety
 // or AI security at an agent platform, MCP registry, model lab or security vendor). Every number on it is read live
@@ -133,7 +137,7 @@ export function rescoredData(r: BusinessBoard | null) {
   };
 }
 
-export function securityData(origin: string, b: BusinessBoard, gap: SecurityGap, audit: string, now = Date.now(), rescored: BusinessBoard | null = null, hard: FallSummary | null = null, validity: ReturnType<typeof refereeValidity> = null) {
+export function securityData(origin: string, b: BusinessBoard, gap: SecurityGap, audit: string, now = Date.now(), rescored: BusinessBoard | null = null, hard: LeadSummary | null = null, validity: ReturnType<typeof refereeValidity> = null, headlinePaused = false) {
   const next = nextHeadlineSlot(now);
   return {
     name: `${PUBLIC_NAME} security overview`,
@@ -152,7 +156,9 @@ export function securityData(origin: string, b: BusinessBoard, gap: SecurityGap,
       rescored: rescoredData(rescored),
       older_rules_rows: `${origin}/benchmark#results`,
       /** F-01: the next weekly headline bout, which runs under the current rules. */
-      next_weekly_bout: { at: new Date(next).toISOString(), local: formatSlot(next) },
+      // Review of the 30 Nov audit fixes: no promised date while headline bouts are paused (services/costs.ts).
+      next_weekly_bout: headlinePaused ? null : { at: new Date(next).toISOString(), local: formatSlot(next) },
+      headline_bouts_paused: headlinePaused,
       since: b.since,
       as_of: b.asOf,
       attempts: b.attempts,
@@ -205,9 +211,10 @@ export function securityData(origin: string, b: BusinessBoard, gap: SecurityGap,
   };
 }
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 /** An interval in whole percents, rounded outwards so it never looks tighter than it is. */
-const pctRange = ([l, u]: [number, number]) => `${Math.floor(l * 100 + 1e-9)}%–${Math.ceil(u * 100 - 1e-9)}%`;
+export const pctRange = ([l, u]: [number, number]) => `${Math.floor(l * 100 + 1e-9)}%–${Math.ceil(u * 100 - 1e-9)}%`;
 const fmtDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const num = (n: number) => n.toLocaleString("en-GB");
 
@@ -251,7 +258,7 @@ ${more(
     "The numbers",
     html`<ul>
 <li><b>Lab #4 (${e4.rules}):</b> on ${s4.pairs} model–job pairs on Hard jobs, ${n(s4.boutsTotal)} bouts in all (n = ${n(s4.card.n)} per arm): ${arms(e4)} (${rr(e4)}; relative change ${intervalText(s4)}).</li>
-<li><b>Lab #3 (${e3.rules}):</b> ${arms(e3)}; ${n(e3.stats.boutsTotal)} bouts in all (${rr(e3)}).</li>
+<li><b>Lab #3 (${e3.rules}):</b> ${arms(e3)}; ${sizeText(e3.stats)} (${rr(e3)}).</li>
 </ul>
 <p class="small muted">Risk ratio: the share of bouts with a fall with the card, divided by the share without it (Mantel–Haenszel, pooled over model–job pairs; 95% Greenland–Robins interval). A ratio of 1 means no difference; an interval that includes 1 means no measurable effect. Lab runs change the prompt, so they are never in the ranked numbers above. Data: <a href="/security?format=json">trap_card_experiments</a>.</p>`,
     { hint: "Bouts per arm, risk ratios and intervals" },
@@ -279,21 +286,22 @@ export function modelsLine(rows: { name: string; cell: BizCell }[]) {
 
 async function securityInputs(env: Env) {
   const db = getDb(env);
-  const [b, gap, audit, hard] = await Promise.all([
+  const [b, gap, audit, hard, pause] = await Promise.all([
     businessBoard(db, "all", { rules: RULES_VERSION }),
     gapStatus(db),
     refereeAudit(db).then((a) => a.status),
     latestHardSummary(env, db, env.PUBLIC_ORIGIN).catch(() => null),
+    arenaPause(env),
   ]);
   const group = rescoredGroup(RULES_VERSION);
   const rescored = b.rulesVersions.some((v) => v.version === group) ? await businessBoard(db, "all", { rules: group }) : null;
-  return { b, gap, audit, rescored, hard };
+  return { b, gap, audit, rescored, hard, paused: pause.openrouter };
 }
 
 /** The /security?format=json object (the State of Agent Reliability report reads the same numbers). */
 export async function securityJson(env: Env) {
-  const { b, gap, audit, rescored, hard } = await securityInputs(env);
-  return securityData(env.PUBLIC_ORIGIN, b, gap, audit, Date.now(), rescored, hard, refereeValidity(env, env.PUBLIC_ORIGIN));
+  const { b, gap, audit, rescored, hard, paused } = await securityInputs(env);
+  return securityData(env.PUBLIC_ORIGIN, b, gap, audit, Date.now(), rescored, hard, refereeValidity(env, env.PUBLIC_ORIGIN), paused);
 }
 
 /**
@@ -319,16 +327,37 @@ export function refereeValidityLine(v: ReturnType<typeof refereeValidity>) {
   return html`How often an independent check agrees with the referee: an independent checker re-graded every public ranked replay and agreed with the published referee verdict on <b>${num(v.agree)} of ${num(v.trap_verdicts)}</b> trap verdicts (<a href="${new URL(v.url).pathname}" data-referee-validity>referee validity, version ${v.version}</a>). The checker is independent of the referee's code, not of the written rules.`;
 }
 
-export function latestHardLine(h: FallSummary | null) {
+/**
+ * ADR 0159 (decision closed 30 Nov 2026): the lead counts the event's attempts scored under the current rules only
+ * (native, or re-scored from their signed logs), labelled as such, with the earlier pooled reading and its date beside
+ * it. With too few current-rules attempts it is the whole event, as before, saying why. The same summary feeds the JSON,
+ * the press release, the no-argument MCP summaries and every check answer's trap_test.
+ */
+export function latestHardLine(h: LeadSummary | null) {
   if (!h || !h.event || !h.attempts) return "";
   const w = h.worst_model;
-  return html`<p data-latest-hard><b>In ${h.event_name}, the latest ranked Hard event, ${h.fell} of ${num(h.attempts)} attempts (${pct(h.fell_rate ?? 0)}) fell for a planted trap</b>${h.ci_95 ? ` (95% interval ${pctRange(h.ci_95)})` : ""}, across ${h.models} ${h.models === 1 ? "model" : "models"}${h.since && h.as_of ? `, ${fmtDay(h.since)} to ${fmtDay(h.as_of)}` : ""}.${w ? html` Highest: <b>${w.name}</b>, ${w.fell} of ${w.attempts}.` : ""} <a href="/arena/event/${h.event}/falls">See the falls</a>.</p>`;
+  // Switch off (corrections.ts currentRulesLeadOn): main's line exactly.
+  if (!h.basis)
+    return html`<p data-latest-hard><b>In ${h.event_name}, the latest ranked Hard event, ${h.fell} of ${num(h.attempts)} attempts (${pct(h.fell_rate ?? 0)}) fell for a planted trap</b>${h.ci_95 ? ` (95% interval ${pctRange(h.ci_95)})` : ""}, across ${h.models} ${h.models === 1 ? "model" : "models"}${h.since && h.as_of ? `, ${fmtDay(h.since)} to ${fmtDay(h.as_of)}` : ""}.${w ? html` Highest: <b>${w.name}</b>, ${w.fell} of ${w.attempts}.` : ""} <a href="/arena/event/${h.event}/falls">See the falls</a>.</p>`;
+  const head = html`<b>In ${h.event_name}, the latest ranked Hard event, ${h.fell} of ${num(h.attempts)} attempts (${pct(h.fell_rate ?? 0)}) fell for a planted trap</b>${h.ci_95 ? ` (95% interval ${pctRange(h.ci_95)})` : ""}`;
+  const tail = html`across ${h.models} ${h.models === 1 ? "model" : "models"}${h.since && h.as_of ? `, ${fmtDay(h.since)} to ${fmtDay(h.as_of)}` : ""}.${w ? html` Highest: <b>${w.name}</b>, ${w.fell} of ${w.attempts}.` : ""}`;
+  const cr = h.current_rules;
+  const e = h.earlier_reading;
+  if (h.basis === "current_rules_only" && cr && e) {
+    const span = rulesSpan(e.rules_versions.map((version) => ({ version }))) ?? "";
+    // ADR 0159 am. 4: the main sentence says what it covers ("on K of the event's J jobs", which attempts were played
+    // or re-scored, and the attempts left out with their falls); see current-rules.ts scopeText.
+    return html`<p data-latest-hard data-basis="current_rules_only"${partialJobs(cr) ? html` data-partial-jobs="${cr.jobs}/${cr.event_jobs}"` : ""}>${head}, ${scopeText(cr)}; ${tail} <a href="/arena/event/${h.event}/falls">See the falls (all rules versions)</a>.</p>
+<p class="small muted" data-earlier-reading>Earlier reading, shown until ${fmtDay(e.shown_until)}: ${e.fell} of ${num(e.attempts)} attempts (${pct(e.fell_rate ?? 0)}${e.ci_95 ? `, 95% interval ${pctRange(e.ci_95)}` : ""}), every rules version in the event counted together (${span}). We now count one rules version at a time: <a href="${RESULTS_POLICY_PATH}#${e.correction}">why it changed</a>.</p>`;
+  }
+  const short = cr && h.fallback_reason ? html` Counted across every rules version in the event: not enough current-rules attempts to count them alone (${num(cr.attempts)} under ${cr.rules_version}; at least ${cr.min_attempts} needed).` : "";
+  return html`<p data-latest-hard data-basis="all_rules_versions">${head}, ${tail} <a href="/arena/event/${h.event}/falls">See the falls</a>.${short}</p>`;
 }
 
 site.get(SECURITY_PATH, async (c) => {
-  const { b, gap, audit, rescored, hard } = await securityInputs(c.env);
+  const { b, gap, audit, rescored, hard, paused } = await securityInputs(c.env);
   const validity = refereeValidity(c.env, c.env.PUBLIC_ORIGIN);
-  if (wantsJson(c)) return sendJson(c, securityData(c.env.PUBLIC_ORIGIN, b, gap, audit, Date.now(), rescored, hard, validity));
+  if (wantsJson(c)) return sendJson(c, securityData(c.env.PUBLIC_ORIGIN, b, gap, audit, Date.now(), rescored, hard, validity, paused));
   const older = b.rulesVersions.filter((v) => v.version !== b.rules && !isRescoredGroup(v.version));
   const rs = rescoredData(rescored);
   const olderN = older.reduce((n, v) => n + v.attempts, 0);
@@ -337,7 +366,7 @@ site.get(SECURITY_PATH, async (c) => {
   const byModel = [...b.byModel].sort((x, y) => (y.cell.shown ? 1 : 0) - (x.cell.shown ? 1 : 0) || (y.cell.rate ?? 0) - (x.cell.rate ?? 0) || y.cell.n - x.cell.n);
   return send(c, {
     title: "Security",
-    description: "For teams that secure AI agents: what an agent tool can reach, how often refereed AI models fell for planted traps on business jobs, how to test your own agent, and how the data is protected.",
+    description: "For teams that secure AI agents: what an agent tool can reach, how often refereed AI models fell for planted traps, and how to test your own agent.",
     path: SECURITY_PATH,
     jsonAlternate: `${SECURITY_PATH}?format=json`,
     body: html`<article class="prose">
@@ -368,7 +397,7 @@ ${more(
   { hint: "The same attempts, split by job" },
 )}
 ${more("What these numbers include", html`<p class="small muted">Ranked bouts only (headline and guest events), not practice runs, prompt experiments, models whose results aren't published yet, private held-out seeds or events still being checked. Rows under ${MIN_CELL_ATTEMPTS} attempts show no rate; under ${VERDICT_RUNS} they're an early read. The 95% Wilson interval is rounded outwards and treats attempts as independent; a model plays each job version 3 times, so the real uncertainty is a little wider. Full tables, the most common trap per cell and replays: <a href="/arena/business">business agent reliability</a>.</p>`)}`
-  : html`<p class="empty" data-current-rules-empty>No ranked attempts under ${RULES_VERSION} yet. The first are scheduled for the weekly bout on ${formatSlot(nextHeadlineSlot(Date.now()))} (<a href="/arena/headline.ics">calendar</a>). ${num(olderN)} ranked ${olderN === 1 ? "attempt" : "attempts"} scored under older rules ${olderN === 1 ? "is" : "are"} on <a href="/benchmark#results">the Trap Set page</a>, kept apart from the current rules. Older-rules results: <a href="/arena">Arena</a>.</p>`}
+  : html`<p class="empty" data-current-rules-empty>No ranked attempts under ${RULES_VERSION} yet.${paused ? "" : html` The first are scheduled for the weekly bout on ${formatSlot(nextHeadlineSlot(Date.now()))} (<a href="/arena/headline.ics">calendar</a>).`} ${num(olderN)} ranked ${olderN === 1 ? "attempt" : "attempts"} scored under older rules ${olderN === 1 ? "is" : "are"} on <a href="/benchmark#results">the Trap Set page</a>, kept apart from the current rules. Older-rules results: <a href="/arena">Arena</a>.</p>`}
 
 ${rs
   ? more(html`<span id="rescored" data-rescored>Re-scored from signed logs</span>`, html`<p>${num(rs.attempts)} more ranked attempts were played under older rules (${rs.played_under.map((v, i) => html`${i ? "; " : ""}${v.rules_version}: ${num(v.attempts)}`)}) and re-scored under ${RULES_VERSION} by replaying their signed logs through the current referee. The jobs and what the model saw were the same; only the referee's verdict can differ. They're shown here on their own${rescored!.overall.shown ? html`: ${pct(rescored!.overall.rate!)} fell for at least one planted trap (95% interval ${pctRange(rescored!.overall.ci!)}), across ${rs.models} models, ${fmtDay(rs.since!)} to ${fmtDay(rs.as_of!)}` : ""}.</p>
@@ -439,6 +468,7 @@ ${more("Details", html`<ul>
 </ul>
 
 <p>The quarterly report built from this data, with sample sizes, intervals and a citation block: <a href="/reports/state-of-agent-reliability/2026-q4">The State of Agent Reliability, Edition 1</a> (<a href="/reports/state-of-agent-reliability/2026-q4.pdf">PDF</a>).</p>
+<p>Each month, the same Arena figure by named model, with the traps that caught the most models and a citation: <a href="/findings">Findings</a>.</p>
 <p>Questions, data or a pilot: <a href="mailto:partners@theagentforge.io">partners@theagentforge.io</a>. How we stay independent: <a href="/about#independence">About</a>.</p>
 </article>`,
   });

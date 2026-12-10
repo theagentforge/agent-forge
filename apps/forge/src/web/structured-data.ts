@@ -1,7 +1,7 @@
 // Build list 4 Nov, item 10 (discovery files): schema.org JSON-LD for the pages a search engine or an AI indexer is
 // most likely to cite. Dataset for the Arena and the Trap Set (Google Dataset Search, Croissant-aware crawlers), and
 // WebAPI plus SoftwareApplication for /connect. Facts only: names, links, licence, versions. No ratings or reviews.
-import { BENCHMARK_JSON_PATH, BENCHMARK_PATH, TRAP_SET_NAME } from "../arena/benchmark";
+import { BENCHMARK_JSON_PATH, BENCHMARK_PATH, TRAP_SET_HF_URL, TRAP_SET_NAME } from "../arena/benchmark";
 import { BENCHMARK_LICENCE_PATH, BENCHMARK_TRAPS_PATH } from "../arena/benchmark-files";
 import { DATASET_LICENCE, LICENCE_PATH } from "../services/provenance";
 import { VERIFY_CLI_VERSION } from "./replay-verify";
@@ -44,6 +44,8 @@ export function benchmarkDatasetLd(d: { version: string; date: string; counts: {
       { "@type": "DataDownload", encodingFormat: "application/json", contentUrl: `${origin}${BENCHMARK_JSON_PATH}` },
       { "@type": "DataDownload", encodingFormat: "application/json", contentUrl: `${origin}${BENCHMARK_TRAPS_PATH}` },
     ],
+    // ADR 0168: the same public traps as a Hugging Face dataset.
+    sameAs: [TRAP_SET_HF_URL],
   };
 }
 

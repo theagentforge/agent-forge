@@ -14,7 +14,7 @@ export interface VerdictInput {
   security_status: CheckSecurity;
   page_url: string | null;
   /** Published advisories (crisis-wave plan C2): the line names the one behind an advisory-based verdict. */
-  public_signals_summary?: { advisories: { id: string; kind: string }[] } | null;
+  public_signals_summary?: { advisories: { id: string; kind: string }[]; total?: number } | null;
   /**
    * ADR 0152: false when no advisory source was checked (no npm or PyPI package, or OSV didn't answer). Missing on
    * answers from before the field existed, which are read as checked (the old behaviour).
@@ -54,6 +54,20 @@ export const ADVISORIES_NOT_CHECKED = "advisories not checked";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/**
+ * Audit 30 Nov (must-fix 5): what the advisory lookup found, for a tool with no field reports, so the line says what
+ * the answer's `security_status` and `advisories_checked` say (ADR 0152, ADR 0158). "Checked, nothing found" in words,
+ * never "safe". Nothing on an answer from before `advisories_checked` existed (the old line, unchanged).
+ */
+export function advisoryWords(c: Pick<VerdictInput, "advisories_checked" | "public_signals_summary" | "security_status" | "version">): string | null {
+  if (c.advisories_checked === false) return ADVISORIES_NOT_CHECKED;
+  if (c.advisories_checked !== true || !c.public_signals_summary) return null;
+  const n = c.public_signals_summary.total ?? c.public_signals_summary.advisories.length;
+  if (c.security_status === "clear") return c.version ? `advisories checked (OSV): none match ${c.version}` : "advisories checked (OSV): none found";
+  if (n > 0 && c.security_status === "unknown") return `${plural(n, "published advisory", "published advisories")} (OSV) for some versions`;
+  return null;
+}
+
 export function verdictLine(c: VerdictInput): string {
   const v = displayVerdict(c);
   const subject = c.tool ? `${c.tool.id}${c.version ? `@${c.version}` : ""}` : "unknown tool";
@@ -61,7 +75,10 @@ export function verdictLine(c: VerdictInput): string {
   const advisory = advisoryIdOf(c);
   if (advisory && (v === "flagged" || v === "caution") && (!c.known || c.verified_owners === 0))
     return [PUNCH[v], v, `published advisory ${advisory}`, subject, ...(c.page_url ? [c.page_url.replace(/^https?:\/\//, "")] : [])].join(" · ");
-  if (!c.known) return [PUNCH.insufficient, "not enough reports yet (0 of 5)", subject, "no field reports yet"].join(" · ");
+  if (!c.known) {
+    const adv = advisoryWords(c);
+    return [PUNCH.insufficient, "not enough reports yet (0 of 5)", subject, "no field reports yet", ...(adv ? [adv] : [])].join(" · ");
+  }
   const parts: string[] = [PUNCH[v]];
   switch (v) {
     case "clear":

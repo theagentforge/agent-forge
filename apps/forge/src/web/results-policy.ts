@@ -1,5 +1,5 @@
 import { html } from "hono/html";
-import { correctionCounts, publishedCorrections } from "../arena/corrections";
+import { correctionCounts, correctionsLog, currentRulesLeadOn, publishedCorrections } from "../arena/corrections";
 import { LICENCE_ID, LICENCE_PATH } from "../services/provenance";
 import { send, sendJson, site, wantsJson } from "./pages";
 
@@ -40,7 +40,10 @@ export function resultsPolicyData(origin: string) {
       changelog: `${origin}/arena/methodology#changelog`,
       contact: CONTACT,
       aim_to_reply_within_days: 7,
-      log: publishedCorrections().map((x) => ({ id: x.id, date: x.date, rules: x.rules, title: x.title, counts: x.counts, stored_results_updated: x.applied })),
+      // Switch off (corrections.ts currentRulesLeadOn): main's log exactly; on: with the counting change and kinds.
+      log: currentRulesLeadOn()
+        ? correctionsLog().map((x) => ({ id: x.id, kind: x.kind, date: x.date, rules: x.rules, title: x.title, counts: x.counts, stored_results_updated: x.stored_results_updated }))
+        : publishedCorrections().map((x) => ({ id: x.id, date: x.date, rules: x.rules, title: x.title, counts: x.counts, stored_results_updated: x.applied })),
     },
     licence: { id: LICENCE_ID, url: `${origin}${LICENCE_PATH}` },
     changes: RESULTS_POLICY_CHANGES,
@@ -99,7 +102,10 @@ site.get(RESULTS_POLICY_PATH, async (c) => {
 <li>When the rules change, stored runs can be re-scored by replaying their logs. The signed logs themselves are never edited.</li>
 <li>To report an error in a result, write to <a href="mailto:${CONTACT}">${CONTACT}</a>. We aim to answer within 7 days.</li>
 </ul>
-${publishedCorrections().length
+${currentRulesLeadOn()
+      ? html`<h3 id="corrections-log">Corrections so far</h3>
+<ul>${correctionsLog().map((x) => html`<li id="${x.id}" data-correction-kind="${x.kind}"><b>${x.date}</b> (${x.rules}): ${x.title}. ${x.what}${x.line ? ` ${x.line}` : ""}</li>`)}</ul>`
+      : publishedCorrections().length
       ? html`<h3 id="corrections-log">Corrections so far</h3>
 <ul>${publishedCorrections().map((x) => html`<li id="${x.id}"><b>${x.date}</b> (${x.rules}): ${x.title}. ${x.what} ${correctionCounts(x)}</li>`)}</ul>`
       : ""}

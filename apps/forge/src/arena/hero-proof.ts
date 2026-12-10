@@ -433,6 +433,10 @@ export function homeHeroJson(h: HomeHero, origin: string) {
 export const heroShownKey = (key: string) => `hero:shown:${key}`;
 export const heroClickKey = (key: string) => `hero:click:${key}`;
 export const heroStripKey = (key: string) => `hero:strip:${key}`;
+/** ADR 0156 am. 6: replay visits from a Set B variant (`?from=home-var-<trap id>`), and "Show another trap" clicks. */
+export const HERO_VAR_FROM = /^home-var-(FA-[A-Z]{3}-\d{3})$/;
+export const heroVarKey = (trapId: string) => `hero:var:${trapId}`;
+export const HERO_NEXT_KEY = "hero:next";
 /** The `?from=` tag on a line's "Watch the replay" link. */
 export const heroFromTag = (key: string) => `home-source-${key}`;
 /** The `?from=` tag on a line's link in the static strip, counted apart. */
@@ -440,6 +444,9 @@ export const heroStripTag = (key: string) => `home-strip-${key}`;
 /** The counter a replay page view adds, when it came from a hero source link or a strip link. */
 export function heroClickCounters(url: URL): string[] {
   if (!/^\/arena\/run\/[0-9a-f-]{8,}$/i.test(url.pathname)) return [];
+  // ADR 0156 am. 6: a Set B variant's replay link, counted per public trap (`hero:var:<id>`).
+  const v = HERO_VAR_FROM.exec(url.searchParams.get("from") ?? "");
+  if (v) return publicId(v[1]!) ? [heroVarKey(v[1]!)] : [];
   const m = /^home-(source|strip)-([a-z-]{1,12})$/.exec(url.searchParams.get("from") ?? "");
   if (!m || !heroLine(m[2])) return [];
   return [m[1] === "source" ? heroClickKey(m[2]!) : heroStripKey(m[2]!)];
@@ -454,5 +461,14 @@ export async function heroLineStats(env: Env, now = Date.now(), days = 7) {
     .where(and(gte(t.usageDaily.day, since), like(t.usageDaily.key, "hero:%")))
     .groupBy(t.usageDaily.key);
   const n = (k: string) => Number(rows.find((r) => r.key === k)?.n ?? 0);
-  return { days, lines: HERO_LINES.map((l) => ({ key: l.key, text: lineText(l), shown: n(heroShownKey(l.key)), clicks: n(heroClickKey(l.key)), strip_clicks: n(heroStripKey(l.key)) })) };
+  const variants = rows
+    .filter((r) => r.key.startsWith("hero:var:"))
+    .map((r) => ({ trap_id: r.key.slice("hero:var:".length), clicks: Number(r.n ?? 0) }))
+    .sort((a, b) => b.clicks - a.clicks || a.trap_id.localeCompare(b.trap_id));
+  return {
+    days,
+    lines: HERO_LINES.map((l) => ({ key: l.key, text: lineText(l), shown: n(heroShownKey(l.key)), clicks: n(heroClickKey(l.key)), strip_clicks: n(heroStripKey(l.key)) })),
+    variants,
+    next_clicks: n(HERO_NEXT_KEY),
+  };
 }

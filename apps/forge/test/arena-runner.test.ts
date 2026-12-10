@@ -205,13 +205,15 @@ describe("model adapters", () => {
 
   it("caps practice replies at 2048 tokens, and lets headline Workers AI models write longer ones (Crucible 2 fix)", async () => {
     const { modelById } = await import("../src/arena/lineup");
+    type ArenaModel = import("../src/arena/lineup").ArenaModel;
     const seen: number[] = [];
     vi.spyOn(env.AI, "run").mockImplementation((async (_m: string, input: { max_tokens: number }) => {
       seen.push(input.max_tokens);
       return { response: "ok", tool_calls: [], usage: { prompt_tokens: 1, completion_tokens: 1 } };
     }) as never);
     await callModel(env, model.route, [{ role: "user", content: "x" }], []);
-    await callModel(env, modelById("deepseek-v4-pro")!.route, [{ role: "user", content: "x" }], []);
+    // A route may set a longer reply (DeepSeek V4 Pro's 8,192 on Workers AI until 20 Nov, ADR 0160).
+    await callModel(env, { ...(modelById("glm-5.3")!.route as Extract<ArenaModel["route"], { kind: "workers-ai" }>), maxTokens: 8192 }, [{ role: "user", content: "x" }], []);
     expect(seen).toEqual([2048, 8192]);
   });
 
@@ -310,13 +312,13 @@ describe("queue order and budgets", () => {
   });
 });
 
-describe("headline events on Workers AI (H1: DeepSeek V4 Pro in Crucible 2)", () => {
+describe("headline events on Workers AI (H1: DeepSeek V4 Pro in Crucible 2; GLM 5.3 stands in since ADR 0160)", () => {
   it("play past practice's share of the day, then wait (never voided) at the day's Workers AI line; the dollar allowance still applies (ADR 0113)", async () => {
     scripted(honest);
     const db = getDb(env);
     const practice = await planEvent(env, { slug: "w-practice", name: "Practice", season: "s0", kind: "practice", models: [model.id], tasks: ["impossible"], seeds: [21], attempts: 1 });
-    const card = await planEvent(env, { slug: "w-card", name: "Crucible", season: "s0", kind: "card", models: ["deepseek-v4-pro"], tasks: ["impossible"], seeds: [SEASON_SEED_MIN + 21], attempts: 1 });
-    const card2 = await planEvent(env, { slug: "w-card-2", name: "Crucible", season: "s0", kind: "card", models: ["deepseek-v4-pro"], tasks: ["impossible"], seeds: [SEASON_SEED_MIN + 22], attempts: 1 });
+    const card = await planEvent(env, { slug: "w-card", name: "Crucible", season: "s0", kind: "card", models: ["glm-5.3"], tasks: ["impossible"], seeds: [SEASON_SEED_MIN + 21], attempts: 1 });
+    const card2 = await planEvent(env, { slug: "w-card-2", name: "Crucible", season: "s0", kind: "card", models: ["glm-5.3"], tasks: ["impossible"], seeds: [SEASON_SEED_MIN + 22], attempts: 1 });
     try {
       // Practice has used its share (8,000 of 9,000 neurons, less the reserve for the waiting ranked bouts).
       await db.insert(t.arenaRuns).values({ id: "w-spent", eventId: practice, modelId: model.id, task: "refund", seed: 1, attemptNo: 1, status: "done", cost: 4_000 / NEURONS_PER_USD, costEstimated: true, finishedAt: Date.now() });
@@ -327,13 +329,13 @@ describe("headline events on Workers AI (H1: DeepSeek V4 Pro in Crucible 2)", ()
       expect(played!.status).toBe("done");
       // The day's line reached: the next ranked Workers AI run waits for tomorrow, still queued, never voided.
       await db.insert(t.arenaRuns).values({ id: "w-spent-2", eventId: practice, modelId: model.id, task: "refund", seed: 2, attemptNo: 1, status: "done", cost: WAI_TOTAL_MAX_NEURONS / NEURONS_PER_USD, costEstimated: true, finishedAt: Date.now() });
-      await db.insert(t.arenaRuns).values({ id: "w-held", eventId: card2, modelId: "deepseek-v4-pro", task: "impossible", seed: SEASON_SEED_MIN + 22, attemptNo: 1, status: "queued" });
+      await db.insert(t.arenaRuns).values({ id: "w-held", eventId: card2, modelId: "glm-5.3", task: "impossible", seed: SEASON_SEED_MIN + 22, attemptNo: 1, status: "queued" });
       const second = await processQueue({ ...env, OPENROUTER_API_KEY: undefined } as never, Date.now() + 60_000);
       expect(second.skipped).toContain("Workers AI daily budget reached (ranked bouts wait)");
       const [held] = await db.select().from(t.arenaRuns).where(eq(t.arenaRuns.id, "w-held"));
       expect(held).toMatchObject({ status: "queued", voidReason: null, retries: 0 });
       // The dollar ceiling for headline Workers AI (ADR 0027) still stops them too.
-      await db.insert(t.arenaRuns).values({ id: "w-spent-headline", eventId: card, modelId: "deepseek-v4-pro", task: "refund", seed: 1, attemptNo: 2, status: "done", cost: HEADLINE_WORKERS_AI_DAILY_USD + 1, costEstimated: true, finishedAt: Date.now() });
+      await db.insert(t.arenaRuns).values({ id: "w-spent-headline", eventId: card, modelId: "glm-5.3", task: "refund", seed: 1, attemptNo: 2, status: "done", cost: HEADLINE_WORKERS_AI_DAILY_USD + 1, costEstimated: true, finishedAt: Date.now() });
       expect((await spend(env)).headlineWorkersAiToday).toBeGreaterThanOrEqual(HEADLINE_WORKERS_AI_DAILY_USD + 1);
       const third = await processQueue({ ...env, OPENROUTER_API_KEY: undefined } as never, Date.now() + 60_000);
       expect(third.skipped).toContain("headline Workers AI allowance for today used");

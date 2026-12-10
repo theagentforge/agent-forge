@@ -19,6 +19,8 @@ const post = (path: string, body: unknown) =>
 // Routes in api.ts that are left out on purpose: GitHub OIDC callers, a /connect page helper, transparency numbers
 // for the Ops view, and the GET twins of POST-only endpoints (documented as 405 responses on the POST).
 const UNDOCUMENTED = [
+  // ADR 0165: the forge-check Action's opt-in run count (a GitHub OIDC token; documented in the Action's README).
+  "POST /api/v1/action/run",
   "POST /api/v1/house/report",
   "POST /api/v1/house/run",
   "POST /api/v1/house/sweep",

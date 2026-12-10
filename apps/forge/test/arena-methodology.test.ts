@@ -80,7 +80,7 @@ describe("/arena/methodology (ADR 0023 §5)", () => {
     const res = await fetchWorker("/arena/methodology?format=json");
     expect(res.headers.get("Content-Type")).toContain("application/json");
     const j = (await res.json()) as Record<string, unknown> & { catalog: Record<string, unknown>[]; families: Record<string, { reserved: boolean }>; citation: Record<string, string> };
-    expect(Object.keys(j).sort()).toEqual(["catalog", "citation", "contamination", "families", "licence", "name", "rules_history", "rules_version", "severity", "task_versions"]);
+    expect(Object.keys(j).sort()).toEqual(["catalog", "citation", "contamination", "downloads", "families", "licence", "name", "rules_history", "rules_version", "severity", "task_versions"]);
     expect(j.rules_version).toBe("rules 0.7");
     expect(j.task_versions).toEqual([
       expect.objectContaining({ version: "Normal 1.0", date: "2026-10-15", effective_from: "2026-10-15T00:00:00Z" }),

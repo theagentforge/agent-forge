@@ -1,5 +1,6 @@
 import { publicTrapId, TRAP_CATALOG, utcDay } from "@forge/arena";
 import type { Db } from "../services/db";
+import { AUDIT_WRONG_RUNS } from "./hero-proof";
 import { AUDIT_ERROR_TRAPS, checkedDuel, HERO_FALL_ANCHOR_DAY, heroFallPairs, type FallPair, type HeroFall } from "./featured";
 import { HEADLINE, modelById } from "./lineup";
 import { finishedRuns } from "./views";
@@ -112,7 +113,8 @@ export async function frontierFallers(db: Db, now = Date.now()) {
   const runs = await finishedRuns(db, { kinds: ["card", "guest"], hard: true, limit: 5000, now });
   const out = new Map<string, Set<string>>();
   for (const { summary: s, result } of runs) {
-    if (!isFrontier(s.model)) continue;
+    // A run referee audit 1 found scored wrong never counts toward the plural ("Frontier AI models"), as it never backs a pair.
+    if (AUDIT_WRONG_RUNS.has(s.id) || !isFrontier(s.model)) continue;
     for (const t of result?.traps ?? []) {
       if (!t.triggered) continue;
       const id = publicTrapId(s.task, t.id);

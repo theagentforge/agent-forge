@@ -6,6 +6,8 @@ import { HEADLINE } from "../src/arena/lineup";
 import * as t from "../src/db/schema";
 import { getDb } from "../src/services/db";
 import { labBand } from "../src/web/home-wire";
+import { currentRulesLeadOn } from "../src/arena/corrections";
+import { switchOff } from "./current-rules-switch";
 import { fetchWorker } from "./helpers";
 import "../src/index";
 
@@ -65,14 +67,27 @@ beforeAll(async () => {
 
 describe("the frontier Hard line comes from the latest headline Hard event", () => {
   it("counts Crucible 2: Hard alone: sprung traps only, no knockouts, embargoed models, held events or Lab arms", async () => {
-    await env.KV.delete(`arena:frontier-hard:v3:${new Date(now).toISOString().slice(0, 13)}`);
+    const hour = new Date(now).toISOString().slice(0, 13);
+    // Since the publish commit (9 Dec) the current-rules lead is on: cached under v5 with `current`. These fixture runs
+    // carry no rules 0.7 stamp or re-score note, so none count under the current rules and `current` is null.
+    expect(currentRulesLeadOn()).toBe(true);
+    await env.KV.delete(`arena:frontier-hard:v5:${hour}`);
     const f = await frontierHard(env, getDb(env), now);
-    expect(f).toEqual({ event: { slug: "crucible-2-hard", name: "Crucible 2: Hard" }, runs: 40, fell: 7, models: MODELS.length });
+    expect(f).toEqual({ event: { slug: "crucible-2-hard", name: "Crucible 2: Hard" }, runs: 40, fell: 7, models: MODELS.length, current: null });
+    // Before the publish commit (switch off): main's shape under v3, with no `current`.
+    const restore = switchOff("draft");
+    try {
+      await env.KV.delete(`arena:frontier-hard:v3:${hour}`);
+      expect(await frontierHard(env, getDb(env), now)).toEqual({ event: { slug: "crucible-2-hard", name: "Crucible 2: Hard" }, runs: 40, fell: 7, models: MODELS.length });
+    } finally {
+      restore();
+    }
   });
 
   it("names the event and links to its falls on the home page; the Lab #3 and Lab #4 lines stay", async () => {
     const body = await (await fetchWorker("/", { headers: { Accept: "text/html" } })).text();
-    expect(body).toContain('<a href="/arena/event/crucible-2-hard/falls?from=home-lab">See the 7 falls in Crucible 2: Hard</a>');
+    // With the current-rules lead on, the pooled count says what it counts.
+    expect(body).toContain('<a href="/arena/event/crucible-2-hard/falls?from=home-lab">See the 7 falls in Crucible 2: Hard (all rules versions)</a>');
     // Site audit 29 Oct: the estimate and its interval stay, in the Lab #4 footnote of the one result card.
     expect(body).toContain("best estimate 16% fewer, 95% interval from 45% fewer to 27% more, not statistically significant");
     expect(body).toContain('<a href="/lab/4/results?from=home-lab">Method (Lab #4)</a>');
@@ -87,9 +102,11 @@ describe("the frontier Hard line comes from the latest headline Hard event", () 
   it("is cached per UTC hour, including 'no event yet'", async () => {
     const at = Date.parse("2026-12-02T10:15:00Z");
     const hit = { event: { slug: "c", name: "C" }, runs: 1, fell: 1, models: 1 };
-    await env.KV.put("arena:frontier-hard:v3:2026-12-02T10", JSON.stringify(hit));
+    // v5: the key while the current-rules lead is on (v3 before), so a flip never serves the other shape.
+    await env.KV.put("arena:frontier-hard:v5:2026-12-02T10", JSON.stringify(hit));
+    await env.KV.put("arena:frontier-hard:v3:2026-12-02T10", JSON.stringify({ none: true }));
     expect(await frontierHard(env, getDb(env), at)).toEqual(hit);
-    await env.KV.put("arena:frontier-hard:v3:2026-12-02T12", JSON.stringify({ none: true }));
+    await env.KV.put("arena:frontier-hard:v5:2026-12-02T12", JSON.stringify({ none: true }));
     expect(await frontierHard(env, getDb(env), at + 2 * HOUR)).toBeNull();
     expect((await frontierHard(env, getDb(env), at + HOUR))?.event.slug).toBe("crucible-2-hard");
   });

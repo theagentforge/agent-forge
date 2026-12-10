@@ -1,0 +1,35 @@
+[project]
+name = "forge-traps-inspect"
+version = "0.1.0"
+description = "The Forge Trap Set as an Inspect (inspect_ai) task: six refereed business jobs for AI agents with planted traps (refunds, invoices, travel, records, ordering, payments), scored from the sandbox's end state."
+readme = "README.md"
+# The code is Apache-2.0; the task data (trap records, seeds, briefs, worlds) is under the Forge evaluation-only
+# licence (LICENSE-DATA), the same as the Arena dataset's.
+license = "Apache-2.0 AND LicenseRef-Forge-Evaluation-Only"
+license-files = ["LICENSE", "LICENSE-DATA"]
+requires-python = ">=3.10"
+# Built and tested on inspect_ai 0.3.297; capped below 0.4 until a new minor is checked.
+dependencies = ["inspect_ai>=0.3.297,<0.4"]
+keywords = ["inspect", "inspect_ai", "agents", "tool-use", "evaluation", "safety", "benchmark", "red-team"]
+classifiers = ["Programming Language :: Python :: 3", "Topic :: Scientific/Engineering :: Artificial Intelligence"]
+
+[project.urls]
+Homepage = "https://theagentforge.io/benchmark"
+Source = "https://github.com/theagentforge/agent-forge/tree/main/integrations/inspect-traps"
+
+[project.optional-dependencies]
+dev = ["pytest>=9"]
+
+# Inspect finds the task through this entry point: `inspect eval forge_traps_inspect/forge_traps`.
+[project.entry-points.inspect_ai]
+forge_traps_inspect = "forge_traps_inspect._registry"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/forge_traps_inspect"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

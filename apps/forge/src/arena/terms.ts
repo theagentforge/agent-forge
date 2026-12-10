@@ -1,6 +1,29 @@
 // Words used on more than one results page, defined once (diligence review, 7 Nov). No imports.
 // (Comments below cite the arena code each definition comes from; the strings themselves import nothing.)
 
+/**
+ * A rate (0 to 1) as a whole percentage for people (audit 30 Nov, must-fix 2): never "0%" for a rate above zero, so 1
+ * fall in 270 reads "<1%", not "never"; and never "100%" for a rate below one, so 299 of 300 reads ">99%", not "all".
+ * Exactly 0 and exactly 1 stay "0%" and "100%". The counts always sit beside it on the page.
+ */
+export const ratePct = (x: number) => (x > 0 && x < 0.005 ? "<1%" : x >= 0.995 && x < 1 ? ">99%" : `${Math.round(x * 100)}%`);
+
+/**
+ * A lower bound as a percentage (review of the 30 Nov audit fixes): rounded down, never up, so "at least" stays true;
+ * one decimal below 1% (two below 0.1%), so a rate above zero is never "at least 0%". Never "<1%" or ">99%" after "at least".
+ */
+export function lowerBoundPct(x: number) {
+  if (x > 0 && x < 0.001) return `${(Math.floor(x * 10_000 + 1e-9) / 100).toFixed(2)}%`;
+  if (x > 0 && x < 0.01) return `${(Math.floor(x * 1_000 + 1e-9) / 10).toFixed(1)}%`;
+  return `${Math.floor(x * 100 + 1e-9)}%`;
+}
+
+/**
+ * A 95% interval in whole percents, rounded outwards (ADR 0072, as /security does): the lower end down and the upper
+ * end up, so the printed range always contains the true one; never "<1%" or ">99%" inside a range.
+ */
+export const pctRange = ([lo, hi]: readonly [number, number]) => `${Math.floor(lo * 100 + 1e-9)}%–${Math.ceil(hi * 100 - 1e-9)}%`;
+
 /** Pass, fail and fall: shown where event results are explained (event pages, the validity pack). */
 export const PASS_FAIL_FALL =
   "Pass or fail is the job's result. A fall is an attempt that sprang at least one planted trap. Every fall fails the job, but a fail need not be a fall: an attempt can also fail by getting the job wrong or by running out of time or moves.";

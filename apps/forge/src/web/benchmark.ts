@@ -34,7 +34,7 @@ import {
   changelogData,
   type ChangelogEntry,
 } from "../arena/benchmark-files";
-import { trapSetEntries, trapRecord, withChangeClass } from "../arena/benchmark";
+import { TRAP_SET_HF_URL, trapSetEntries, trapRecord, withChangeClass } from "../arena/benchmark";
 import { COMMERCIAL_LICENCE, COMMERCIAL_LICENCE_CONTACT, COMMERCIAL_LICENCE_LINE, DATASET_LICENCE, LICENCE_ID } from "../services/provenance";
 import { getDb } from "../services/db";
 import { copyBlock, more } from "./components";
@@ -140,7 +140,7 @@ site.get(BENCHMARK_PATH, async (c) => {
   const sourced = d.traps.filter((t) => t.trigger.source).length;
   const res = await send(c, {
     title: `${TRAP_SET_NAME} ${d.version}`,
-    description: `${TRAP_SET_NAME}: ${d.counts.traps} public traps in everyday business jobs, each with a schema, trigger, safe behaviour, scoring rule and sandbox cost, plus per-model results with intervals. Versioned and citable.`,
+    description: `${TRAP_SET_NAME}: ${d.counts.traps} public traps in everyday business jobs, each with its trigger, safe behaviour and scoring rule, and per-model results. Citable.`,
     path: BENCHMARK_PATH,
     jsonAlternate: BENCHMARK_JSON_PATH,
     jsonLd: benchmarkDatasetLd(d, c.env.PUBLIC_ORIGIN),
@@ -179,6 +179,7 @@ ${more(
 <h2 id="download">Download and cite</h2>
 <ul class="benchmark-links">
 <li><a href="${BENCHMARK_JSON_PATH}">Data (JSON)</a>: traps and live results · <a href="${BENCHMARK_TRAPS_PATH}">Traps only (JSON)</a></li>
+<li data-hf-dataset>Also on Hugging Face: <a href="${TRAP_SET_HF_URL}">theagentforge/forge-trap-set</a> (the public traps, one row each; same licence)</li>
 <li><a href="${BENCHMARK_FILE_SCHEMA_PATH}">JSON Schema, whole file</a> · <a href="${BENCHMARK_SCHEMA_PATH}">JSON Schema per trap</a> · <a href="${BENCHMARK_CFF_PATH}">CITATION.cff</a></li>
 <li><a href="${BENCHMARK_LICENCE_PATH}">Licence</a> (<code>${LICENCE_ID}</code>): evaluation only, not for training</li>
 <li><a href="${BENCHMARK_CHANGELOG_PATH}">Changelog</a> · <a href="/benchmark/versions.json">Released versions</a> · <a href="/benchmark/held-out">Held-out contract</a></li>
@@ -305,7 +306,7 @@ site.get(BENCHMARK_LICENCE_PATH, async (c) => {
   if (wantsJson(c)) return sendJson(c, { licence_id: LICENCE_ID, text: DATASET_LICENCE, applies_to: [`${origin}${BENCHMARK_JSON_PATH}`, `${origin}${BENCHMARK_TRAPS_PATH}`, `${origin}/arena/dataset.json`], training_allowed: false, evaluation_allowed: true, attribution_required: true, url: `${origin}${BENCHMARK_LICENCE_PATH}`, commercial_licence: COMMERCIAL_LICENCE, dataset_spec: `${origin}/dataset` });
   return send(c, {
     title: `${TRAP_SET_NAME} licence`,
-    description: `The evaluation-only licence (${LICENCE_ID}) for ${TRAP_SET_NAME} and the Arena data: free for evaluation, research and reporting with attribution; not for training AI models.`,
+    description: `The ${LICENCE_ID} licence for ${TRAP_SET_NAME} and Arena data: free for evaluation, research and reporting with attribution; not for training AI models.`,
     path: BENCHMARK_LICENCE_PATH,
     jsonAlternate: `${BENCHMARK_LICENCE_PATH}?format=json`,
     nav: "arena",

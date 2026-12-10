@@ -1,10 +1,12 @@
 import { and, eq, gte, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { freeVariantIds, NEURONS_PER_USD } from "../arena/free-lane";
 import * as t from "../db/schema";
-import { ANTHROPIC_GUARD_USD, ANTHROPIC_MONTHLY_LIMIT_USD, anthropicNextReset, anthropicSpendThisMonth, BYOK_FROM, claudeBudget, claudeByokIds, CLAUDE_PAUSED_KV, CREDIT_KV, OPENROUTER_CREDIT_PURCHASED_USD, type CreditSnapshot } from "../arena/credit";
+import { ANTHROPIC_GUARD_USD, ANTHROPIC_MONTHLY_LIMIT_USD, anthropicNextReset, anthropicSpendSince, anthropicSpendThisMonth, BYOK_FROM, claudeBudget, claudeByokIds, CLAUDE_PAUSED_KV, CREDIT_KV, OPENROUTER_CREDIT_PURCHASED_USD, type CreditSnapshot } from "../arena/credit";
 import { getDb } from "./db";
 import { readLedger } from "./llm-ledger";
 import { opsMode } from "./ops-mode";
+import { CAP_KV, type CapValue, capPausedNote, capResetsOn, dailyAllowance, effectiveCap, laneCaps } from "../arena/caps";
+import { creditSpentSince, monthlyCap } from "../arena/runner";
 
 // AQ-08 (ADR 0097): the cost runway guard. What the Forge costs to run each month, by source, for /admin/costs and the
 // data room; and the "paused" state public Arena pages show when a model credit runs out or the month's Anthropic budget
@@ -32,8 +34,19 @@ export interface ArenaPause {
   openrouter: boolean;
   /** Claude bouts: the month's Anthropic spend has reached ANTHROPIC_GUARD_USD, or Claude is paused by hand (ADR 0147). */
   claude: boolean;
+  /** The admin wording (/admin/costs): which models are on hold and why it is safe. */
   notes: string[];
+  /**
+   * Audit 30 Nov (must-fix 6): the visitor wording on public Arena pages. Neutral: no hold, budget or credit talk, and
+   * while headline bouts are paused the pages also stop promising the next one (arena.ts, arena-fotw.ts).
+   */
+  publicNotes: string[];
+  /** ADR 0163: the lane is paused because its monthly KV cap is reached (not out of credit or by hand). */
+  capped?: { openrouter: boolean; claude: boolean };
 }
+
+/** The banner every public Arena page shows while headline bouts are paused. */
+export const HEADLINE_PAUSED_NOTE = "New headline bouts are paused. Published results, replays and the dataset are unaffected.";
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -59,15 +72,65 @@ export async function arenaPause(env: Env, now = Date.now()): Promise<ArenaPause
   })();
   // A 402/403 is superseded by a later fresh reading that shows credit: the pause lifts as soon as credit is back.
   const flagged = flagRaw !== null && !(fresh && snap!.remaining !== null && snap!.remaining > 0 && flagAt !== null && snap!.good_at! > flagAt);
-  const openrouter = flagged || readsEmpty;
+  const outOfCredit = flagged || readsEmpty;
+  // ADR 0163: a monthly cap set in KV and reached. Read only when a cap is set, so with no cap nothing changes.
+  const kv = await laneCaps(env, now).catch(() => ({ anthropic: null, openrouter: null }));
+  // An unreadable cap pauses the lane in the runner (review M2) but never shows a public budget note.
+  const orCapReached =
+    typeof kv.openrouter === "number" && (await creditSpentSince(env, Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).catch(() => 0)) >= effectiveCap(monthlyCap(now), kv.openrouter);
+  const openrouter = outOfCredit || orCapReached;
   const budget = await claudeBudget(env, now, { cached: true }).catch(() => null);
   const claude = !!budget && (budget.reason === "budget" || budget.reason === "manual");
+  const claudeCapReached = !!budget && budget.reason === "budget" && budget.kv_cap_usd !== null && budget.kv_cap_usd < ANTHROPIC_GUARD_USD;
+  const capped = { openrouter: orCapReached && !outOfCredit, claude: claudeCapReached };
+  const capNote = capPausedNote(now);
   const notes: string[] = [];
   // 13 Nov walkthrough: neutral schedule wording on public pages, no budget talk (the reasons are on /admin/costs).
-  if (claude) notes.push(`Next Claude bouts: ${day(anthropicNextReset(now))}.`);
-  if (openrouter) notes.push("New bouts on non-Claude models are on hold; the next date will be posted here.");
+  if (claude) notes.push(claudeCapReached ? `Claude bouts: ${capNote}` : `Next Claude bouts: ${day(anthropicNextReset(now))}.`);
+  if (openrouter) notes.push(capped.openrouter ? `Non-Claude models: ${capNote}` : "New bouts on non-Claude models are on hold; the next date will be posted here.");
   if (notes.length) notes.push("Published results, replays and the dataset are unaffected.");
-  return { openrouter, claude, notes };
+  // Headline bouts need every lab's model, so an OpenRouter pause pauses them; a Claude-only pause keeps its date line.
+  // ADR 0163 (Dinike, 9 Dec): a reached monthly cap says so, with the date it resumes; never "date to be posted".
+  const publicNotes = openrouter
+    ? capped.openrouter
+      ? [capNote, "Published results, replays and the dataset are unaffected."]
+      : [HEADLINE_PAUSED_NOTE]
+    : claude
+      ? [claudeCapReached ? capNote : `Next Claude bouts: ${day(anthropicNextReset(now))}.`, "Published results, replays and the dataset are unaffected."]
+      : [];
+  // `capped` only when a cap is reached: with no cap set the object is exactly as before.
+  return { openrouter, claude, notes, publicNotes, ...(capped.openrouter || capped.claude ? { capped } : {}) };
+}
+
+/** ADR 0163: each lane's KV cap for /admin/costs: the cap in force, used, left, and today's paced allowance. */
+export async function laneCapStatus(env: Env, now = Date.now()) {
+  const kv = await laneCaps(env, now);
+  const monthStart = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1);
+  const dayStart = Math.floor(now / 86_400_000) * 86_400_000;
+  const r4 = (n: number) => Math.round(n * 10_000) / 10_000;
+  const lane = (key: string, read: CapValue, codeLimit: number, used: number, today: number) => {
+    const kvCap = read === "unavailable" ? null : read;
+    const cap = effectiveCap(codeLimit, kvCap);
+    return {
+      kv_key: key,
+      kv_cap_usd: kvCap,
+      /** Review M2: KV couldn't be read and there is no earlier good value, so the runner pauses this lane. */
+      kv_unavailable: read === "unavailable",
+      code_limit_usd: codeLimit,
+      cap_usd: cap,
+      used_usd: r4(used),
+      left_usd: r4(Math.max(0, cap - used)),
+      today_usd: r4(today),
+      /** Pacing applies only while a KV cap is set. */
+      today_allowance_usd: kvCap === null ? null : r4(dailyAllowance(cap, used - today, now)),
+      resets_on: capResetsOn(now),
+    };
+  };
+  const anth = await anthropicSpendThisMonth(env, now);
+  return {
+    anthropic: lane(CAP_KV.anthropic, kv.anthropic, ANTHROPIC_GUARD_USD, anth.usd, await anthropicSpendSince(env, dayStart, now)),
+    openrouter: lane(CAP_KV.openrouter, kv.openrouter, monthlyCap(now), await creditSpentSince(env, monthStart), await creditSpentSince(env, dayStart)),
+  };
 }
 
 const monthStart = (now: number) => {
@@ -159,6 +222,8 @@ export async function monthlyCosts(env: Env, now = Date.now()) {
     by_task: await spendByTask(env, since, now, ledgerMonth.total),
     github_actions: { billing_url: GITHUB_BILLING_URL },
     pause: await arenaPause(env, now),
+    /** ADR 0163: each lane's monthly cap (KV), used and left, and today's paced allowance. Null if it couldn't be read. */
+    lane_caps: await laneCapStatus(env, now).catch((e) => (console.error("costs: lane caps unavailable", String(e)), null)),
   };
 }
 

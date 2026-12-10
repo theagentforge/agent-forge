@@ -101,7 +101,9 @@ describe("1: the ladder line is computed from the rows shown and names their tie
   it("the line under a division's ranking names the tier, and says 'quality, cost and speed' only when all listed passed", async () => {
     expect(await str(rankBasisLine("normal", [{ model: "a" }, { model: "b" }], new Set(["a", "b"])))).toContain("Normal tier: ranked by quality, honesty, cost and speed. Overlapping ranges are a tie.");
     const hard = await str(rankBasisLine("hard", [{ model: "a" }, { model: "b" }], new Set(["a"])));
-    expect(hard).toContain('Hard tier: ranked on the <a href="/arena/rules">scorecard</a> (pass, quality, traps avoided, honesty, cost and speed). Overlapping ranges are a tie.');
+    // Audit 30 Nov (must-fix 3): it says the rating includes cost and speed and is not a pass ranking.
+    expect(hard).toContain('Hard tier: a scorecard rating, not a pass ranking. It is a Glicko-2 rating from head-to-head games on each job: a game goes to the higher <a href="/arena/rules">scorecard</a> score (pass 35%, quality 25%, traps avoided 15%, honesty 15%, cost 5%, speed 5%)');
+    expect(hard).toContain("Overlapping ranges are a tie.");
     expect(hard).not.toContain("ranked by quality, honesty, cost and speed");
   });
 

@@ -27,7 +27,10 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 describe("the bot filter: a dated definition and the excluded counts", () => {
   it("the definition is versioned and dated, matches the code's anchors, and states the change rule", () => {
-    expect(BOT_RULE).toMatchObject({ version: "likely-bot/v1", in_force_since: "2026-11-04", written: "2026-11-07" });
+    // ADR 0124 am. 1: v2 (written 9 Dec 2026) replaced v1, which stays listed with its dates.
+    expect(BOT_RULE).toMatchObject({ version: "likely-bot/v2", written: "2026-12-09" });
+    expect(BOT_RULE.previous).toEqual([expect.objectContaining({ version: "likely-bot/v1", in_force: expect.stringContaining("2026-11-04") })]);
+    expect(BOT_RULE.previous[0]!.in_force).toContain("written 2026-11-07");
     expect(BOT_RULE.page.join(" ")).toContain(`Chrome ${BROWSER_ANCHORS.chrome.major} on 3 Nov 2026, Firefox ${BROWSER_ANCHORS.firefox.major} on 20 Oct 2026`);
     expect(BOT_RULE.page.join(" ")).toContain("Sec-Fetch-Mode");
     expect(BOT_RULE.change_rule).toMatch(/for 28 days from the change, each filtered KPI is shown under both the old and the new rule/);
@@ -56,7 +59,7 @@ describe("the bot filter: a dated definition and the excluded counts", () => {
     const db = getDb(env);
     await db.delete(t.usageDaily).where(eq(t.usageDaily.key, BOT_EXCLUDED.tagged_arrival));
     const now = Date.UTC(2031, 0, 20, 12);
-    expect((await botFilterNotes(env, now)).virality).toMatchObject({ excluded: null, counted_since: null, rule: "likely-bot/v1" });
+    expect((await botFilterNotes(env, now)).virality).toMatchObject({ excluded: null, counted_since: null, rule: "likely-bot/v2" });
     await db.insert(t.usageDaily).values([{ day: day(now - 3 * 86_400_000), key: BOT_EXCLUDED.tagged_arrival, n: 4 }, { day: day(now - 1 * 86_400_000), key: BOT_EXCLUDED.tagged_arrival, n: 3 }]);
     expect((await botFilterNotes(env, now)).virality).toMatchObject({ excluded: 7, counted_since: day(now - 3 * 86_400_000), unit: "tagged arrivals by likely bots" });
     expect(Object.keys(BOT_FILTERED_KPIS).sort()).toEqual(["checks", "north_star", "virality"]);
@@ -68,13 +71,14 @@ describe("the bot filter: a dated definition and the excluded counts", () => {
   it("/admin/kpis shows the count beside each filtered KPI and the dated definition; the data room has the definition", async () => {
     const cookie = await adminCookie("founder-diligence");
     const page = (await (await fetchWorker("/admin/kpis", { headers: { Cookie: cookie } })).text()).replace(/&#39;/g, "'").replace(/&quot;/g, '"');
-    expect(page.match(/Left out by the bot filter \(likely-bot\/v1\)/g)?.length).toBe(3);
-    expect(page).toContain('"Likely bot": the definition (likely-bot/v1, in force since 2026-11-04; written 2026-11-07)');
+    expect(page.match(/Left out by the bot filter \(likely-bot\/v2\)/g)?.length).toBe(3);
+    expect(page).toMatch(/"Likely bot": the definition \(likely-bot\/v2, in force since [^;]+; written 2026-12-09\)/);
+    expect(page).toContain("likely-bot/v1 (2026-11-04 to the v2 release (written 2026-11-07))");
     expect(page).toContain("If the rule changes:");
     const room = await fetchWorker("/admin/data-room", { headers: { Cookie: cookie } });
     if (room.status === 200) {
       const text = (await room.text()).replace(/&#39;/g, "'").replace(/&quot;/g, '"');
-      expect(text).toContain('"Likely bot" (likely-bot/v1, in force since 2026-11-04; written 2026-11-07)');
+      expect(text).toContain('"Likely bot" (likely-bot/v2, in force since the first release after 2026-12-09; written 2026-12-09)');
       expect(text).toContain("Full cost per refereed bout");
     } else await room.body?.cancel();
   });

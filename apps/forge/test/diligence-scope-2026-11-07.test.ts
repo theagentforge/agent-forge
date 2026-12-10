@@ -123,7 +123,12 @@ describe("D: the 10 runs the rules 0.7 re-score couldn't replay are named", () =
     expect(line).toContain("; 1 more is not a public run. Each keeps the verdict it was played with.");
     expect(line).not.toContain("ee1456ed");
     const { entries } = await errorRecord(db, env.PUBLIC_ORIGIN);
-    const e = entries.find((x) => x.kind === "rescore_applied" && x.title.includes("rules 0.7"))!;
+    // One rules 0.7 entry, anchored on this (6 Nov) correction by id, even with the newer 9 Dec one published beside it.
+    const r07 = entries.filter((x) => x.kind === "rescore_applied" && x.title.includes("rules 0.7"));
+    expect(r07).toHaveLength(1);
+    const e = r07[0]!;
+    expect(e.source).toContain(`/results-policy#${c.id}`);
+    expect(e.what).toContain(line);
     expect(e.what).toContain("(d4d5682b)");
     for (const u of pub) expect(e.runs).toContain(`${env.PUBLIC_ORIGIN}/arena/run/${u.id}`);
     expect(e.runs).not.toContain(`${env.PUBLIC_ORIGIN}/arena/run/${UNFAITHFUL[9]!.id}`);

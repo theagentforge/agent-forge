@@ -10,6 +10,7 @@ import {
 import { html, raw } from "hono/html";
 import type { WireItem } from "./queries";
 import { FIELD_REPORTS_LABEL, HOUSE_METHOD_PATH } from "../services/site-pulse";
+import { ratePct } from "../arena/terms";
 
 // Small building blocks shared by the public pages. All interpolation goes through hono/html, which escapes.
 
@@ -128,7 +129,8 @@ export function checkForm(value = "") {
 }
 
 /** "42% → 18%" style percentage. */
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Audit 30 Nov: never "0%" for a rate above zero (terms.ts ratePct).
+const pct = ratePct;
 
 /** Forge Lab #3 per-job table for /trap-card: every job, measured or not, with n (amendment 1). */
 export function liftTable(jobs: import("../arena/lift").JobLift[]) {

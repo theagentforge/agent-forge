@@ -170,7 +170,7 @@ export function fullRescoreText(c: Correction, publicUnfaithful: readonly { id: 
   const list = named.length ? `: ${named.join("; ")}${unnamed > 0 ? `; ${unnamed} more ${unnamed === 1 ? "is not a public run" : "are not public runs"}` : ""}. Each keeps the verdict it was played with` : "";
   const unfaithful = n.unfaithful ? ` ${n.unfaithful} more couldn't be replayed exactly (the job changed since they ran) and weren't re-scored${list}.` : "";
   const excluded = n.excluded ? ` ${n.excluded} Hard v3 runs played before rules 0.3 used another harness and weren't re-scored.` : "";
-  return `The full re-score (correction ${c.id}, ${dayText(c.date)}) replayed every published run of the affected jobs, practice runs included: ${n.changed} of ${n.checked} changed verdict (${n.passToFail} pass to fail, ${n.failToPass} fail to pass), across ${s(n.events, "event")} and ${s(n.models, "model")}.${unfaithful}${excluded}`;
+  return `The ${c.rescope ? "re-score" : "full re-score"} (correction ${c.id}, ${dayText(c.date)}) replayed ${c.rescope ? c.rescope.replayed : "every published run of the affected jobs, practice runs included"}: ${n.changed} of ${n.checked} changed verdict (${n.passToFail} pass to fail, ${n.failToPass} fail to pass), across ${s(n.events, "event")} and ${s(n.models, "model")}.${unfaithful}${excluded}`;
 }
 
 const runUrl = (origin: string, id: string) => `${origin}/arena/run/${id}`;
@@ -200,14 +200,19 @@ export async function errorRecord(db: Db, origin: string, audit: AuditResult = R
   // affected jobs, practice runs included), which the ranked-run notes alone don't show.
   const fullRescores = corrections.filter((c) => c.published && c.applied && c.counts);
   const unfaithfulOf = new Map(await Promise.all(fullRescores.map(async (c) => [c.id, await publicUnfaithfulRuns(db, c).catch(() => [])] as const)));
+  // One entry per rules version. Its anchor is the first re-score under those rules by date (for rules 0.7, the 6 Nov
+  // full re-score, 2026-11-rules-0.7-payee-claims); a later re-score under the same rules (ADR 0159 am. 4: Crucible 2:
+  // Hard's other jobs, 9 Dec) adds its own sentence to that entry. Never picked by recency or array order.
+  const byRules = new Map<string, Correction[]>();
+  for (const c of [...fullRescores].sort((a, b) => a.date.localeCompare(b.date))) byRules.set(c.rules, [...(byRules.get(c.rules) ?? []), c]);
   for (const [rules, g] of applied) {
-    const full = fullRescores.find((c) => c.rules === rules);
-    const uf = full ? (unfaithfulOf.get(full.id) ?? []) : [];
+    const [full, ...later] = byRules.get(rules) ?? [];
+    const uf = [full, ...later].flatMap((c) => (c ? (unfaithfulOf.get(c.id) ?? []) : []));
     entries.push({
       date: g.at ? day(g.at) : "unknown",
       kind: "rescore_applied",
       title: `Published runs re-scored under ${rules}`,
-      what: `${g.runs} published ranked run${g.runs === 1 ? "" : "s"} carry a ${rules} re-score note; ${g.changed} changed verdict (${g.passToFail} pass to fail, ${g.failToPass} fail to pass). The signed logs are unchanged; each re-scored result keeps the verdict it had before in its note.${full ? ` ${fullRescoreText(full, uf)}` : ""}`,
+      what: `${g.runs} published ranked run${g.runs === 1 ? "" : "s"} carry a ${rules} re-score note; ${g.changed} changed verdict (${g.passToFail} pass to fail, ${g.failToPass} fail to pass). The signed logs are unchanged; each re-scored result keeps the verdict it had before in its note.${full ? ` ${fullRescoreText(full, unfaithfulOf.get(full.id) ?? [])}` : ""}${later.map((c) => ` ${fullRescoreText(c, unfaithfulOf.get(c.id) ?? [])}`).join("")}`,
       status: "applied",
       traps: RULES_TRAPS[rules] ?? [],
       runs: [...g.ids, ...uf.map((u) => u.id)].map((id) => runUrl(origin, id)),
@@ -215,13 +220,18 @@ export async function errorRecord(db: Db, origin: string, audit: AuditResult = R
     });
   }
   // A published correction with no ranked-run note still gets its own entry, so the record misses no re-score.
-  for (const c of fullRescores.filter((x) => !applied.has(x.rules))) {
-    const uf = unfaithfulOf.get(c.id) ?? [];
-    entries.push({ date: c.date, kind: "rescore_applied", title: `Published runs re-scored under ${c.rules}`, what: fullRescoreText(c, uf), status: "applied", traps: RULES_TRAPS[c.rules] ?? [], runs: uf.map((u) => runUrl(origin, u.id)), source: `${origin}/results-policy#${c.id}` });
+  // Grouped the same way: one entry per rules version, anchored on its first re-score, later ones as added sentences.
+  for (const [rules, list] of [...byRules].filter(([r]) => !applied.has(r))) {
+    const full = list[0]!;
+    const uf = list.flatMap((c) => unfaithfulOf.get(c.id) ?? []);
+    entries.push({ date: full.date, kind: "rescore_applied", title: `Published runs re-scored under ${rules}`, what: list.map((c) => fullRescoreText(c, unfaithfulOf.get(c.id) ?? [])).join(" "), status: "applied", traps: RULES_TRAPS[rules] ?? [], runs: uf.map((u) => runUrl(origin, u.id)), source: `${origin}/results-policy#${full.id}` });
   }
   const next = nextTrapSetMinor();
   for (const c of corrections.filter((x) => !x.published)) {
     const r = RULES_HISTORY.find((x) => x.version === c.rules);
+    // A re-score with no referee change (`rescope`, ADR 0159 am. 4) is listed only once applied and published (review
+    // hold, 30 Nov: nothing about it is public before the publish commit).
+    if (c.rescope) continue;
     entries.push({
       date: r?.date ?? c.date,
       kind: "rescore_pending",

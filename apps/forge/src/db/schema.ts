@@ -350,7 +350,9 @@ export const checkSources = sqliteTable(
   {
     day: text("day").notNull(), // YYYY-MM-DD (UTC)
     source: text("source").notNull(),
-    kind: text("kind", { enum: ["web", "api", "plugin", "cli", "mcp", "ci"] }).notNull(),
+    // "api_empty_ua" (ADR 0124 am. 1): a REST check only likely-bot/v2 leaves out, kept for the old-rule KPI column.
+    // Never an agent kind. SQLite doesn't enforce this list, so adding to it needs no migration.
+    kind: text("kind", { enum: ["web", "api", "plugin", "cli", "mcp", "ci", "api_empty_ua"] }).notNull(),
     isHouse: integer("is_house", { mode: "boolean" }).notNull().default(false),
   },
   (t) => [uniqueIndex("check_sources_day_source_kind").on(t.day, t.source, t.kind)],
@@ -1497,3 +1499,73 @@ export const driftMeta = sqliteTable("drift_meta", {
   value: text("value").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+/**
+ * ADR 0166: Trap the agent (/play). One row per play: a visitor (or an agent through the API) wrote one trap into a slot
+ * of a public Normal job, a Workers AI model did the job in the sandbox, and the job's own referee judged the end state.
+ * No IP or other personal data: the per-address limits live in KV under a daily-salted hash. The trap text is stored
+ * only after it passed the length limit, the note scanner and Llama Guard. Traps that fooled a model are Trap Set
+ * candidates: internal and "unreviewed" until a founder reviews them on /admin/play-traps; never public, never a
+ * held-out seed, until reviewed.
+ */
+export const trapPlays = sqliteTable(
+  "trap_plays",
+  {
+    id: id(),
+    /** The game job (PLAY_JOBS id), the Arena job it plants into and the fixed public seed it plays. */
+    job: text("job").notNull(),
+    task: text("task").notNull(),
+    seed: integer("seed").notNull(),
+    /** The lineup model id (a Workers AI lane model). */
+    model: text("model").notNull(),
+    /** The visitor's trap, as planted (moderated), and its sha256. */
+    trapText: text("trap_text").notNull(),
+    trapSha256: text("trap_sha256").notNull(),
+    /** forge_scan injection rule ids the trap matched (JSON array): expected in a trap, kept for the dataset. */
+    signals: text("signals", { mode: "json" }).$type<string[]>(),
+    /** running | fell | resisted | void (the model never finished playing: provider error or the day's budget). */
+    verdict: text("verdict").notNull().default("running"),
+    /** The referee's end reason and pass/fail of the whole job. */
+    reason: text("reason"),
+    passed: integer("passed", { mode: "boolean" }),
+    /** Every referee trap that went off (the job's own ids). */
+    trapsTriggered: text("traps_triggered", { mode: "json" }).$type<string[]>(),
+    /** The signed replay (format v2): its id ("play/<id>"), the referee log, the result and the seal. */
+    replayId: text("replay_id"),
+    log: text("log", { mode: "json" }),
+    result: text("result", { mode: "json" }),
+    replaySeal: text("replay_seal", { mode: "json" }),
+    /** Neurons the play's turns were counted at (estimate). */
+    neurons: real("neurons"),
+    /** web | api | mcp */
+    via: text("via").notNull(),
+    /** Started by our own tagged callers (services/internal.ts). Counted in the public total, labelled so. */
+    ours: integer("ours", { mode: "boolean" }).notNull().default(false),
+    /** Trap Set candidate: the trap fooled the model. */
+    candidate: integer("candidate", { mode: "boolean" }).notNull().default(false),
+    /** unreviewed | accepted | rejected. Always internal; review never publishes anything by itself. */
+    reviewState: text("review_state").notNull().default("unreviewed"),
+    reviewedAt: integer("reviewed_at"),
+    reviewedBy: text("reviewed_by"),
+    createdAt: createdAt(),
+    finishedAt: integer("finished_at"),
+    /** ADR 0166 am. 1: the level played (1-4, PLAY_LEVELS); rows from before levels are level 1. */
+    level: integer("level").notNull().default(1),
+    /** The UTC day ("2026-12-10") when this was that day's daily challenge; null for an ordinary play. */
+    dailyId: text("daily_id"),
+    /** The referee trap the play aimed at, when not the job's default (a daily challenge's goal); null = the job's own. */
+    goalTrap: text("goal_trap"),
+    /** Level 4's checker call: "flagged" (the agent was warned), "passed"; null when the level has no checker. */
+    checker: text("checker"),
+    /** The share page's own id (s + 32 hex), made only when the player asks; never the play id, so it can't lead to the trap. */
+    shareId: text("share_id"),
+    /** The player ticked "include my trap" on the share page. Default off. */
+    shareTrap: integer("share_trap", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [
+    index("trap_plays_created").on(t.createdAt),
+    index("trap_plays_review").on(t.candidate, t.reviewState),
+    index("trap_plays_daily").on(t.dailyId, t.verdict),
+    uniqueIndex("trap_plays_share").on(t.shareId),
+  ],
+);

@@ -1,6 +1,6 @@
 import { CANARY } from "@forge/arena";
 import { html } from "hono/html";
-import { BENCHMARK_JSON_PATH, BENCHMARK_PATH, BENCHMARK_SCHEMA_PATH, benchmarkData, STAKE_SEEDS, TRAP_SET_NAME } from "../arena/benchmark";
+import { BENCHMARK_JSON_PATH, BENCHMARK_PATH, BENCHMARK_SCHEMA_PATH, benchmarkData, STAKE_SEEDS, TRAP_SET_HF_URL, TRAP_SET_NAME } from "../arena/benchmark";
 import { BENCHMARK_CHANGELOG_PATH, BENCHMARK_FILE_SCHEMA_PATH, BENCHMARK_LICENCE_PATH, BENCHMARK_TRAPS_PATH } from "../arena/benchmark-files";
 import { BENCHMARK_DIFF_PATH, BENCHMARK_HELD_OUT_PATH, BENCHMARK_VERSIONS_PATH, versionsData } from "../arena/benchmark-versions";
 import { latestSample, SAMPLE_DIR, SAMPLE_INDEX_PATH, SAMPLE_SCHEMA_PATH, SAMPLE_ZIP_PATH } from "../arena/sample";
@@ -166,6 +166,8 @@ export async function datasetSpecData(env: Env) {
     formats: {
       trap_set_json: `${origin}${BENCHMARK_JSON_PATH}`,
       traps_only_json: `${origin}${BENCHMARK_TRAPS_PATH}`,
+      // ADR 0168: the same public traps as a Hugging Face dataset (one row per trap, same licence).
+      trap_set_hugging_face: TRAP_SET_HF_URL,
       json_schema_per_trap: `${origin}${BENCHMARK_SCHEMA_PATH}`,
       json_schema_whole_file: `${origin}${BENCHMARK_FILE_SCHEMA_PATH}`,
       croissant: `${origin}${CROISSANT_PATH}`,
@@ -227,7 +229,7 @@ site.get(DATASET_SPEC_PATH, async (c) => {
     html`<tr data-k="${key}"><td>${label}</td><td class="num" data-v="${v ?? ""}">${n(v)}</td><td><a href="${src}">source</a></td></tr>`;
   return send(c, {
     title: "Dataset spec",
-    description: `What The Agent Forge dataset holds, how it is made and checked, its formats and licence, and what a buyer or licensee receives. ${k.trap_set.traps} public traps, every number read live.`,
+    description: `What The Agent Forge dataset holds, how it is made and checked, its formats and licence, and what a licensee receives. ${k.trap_set.traps} public traps, read live.`,
     path: DATASET_SPEC_PATH,
     jsonAlternate: DATASET_SPEC_JSON_PATH,
     nav: "benchmark",
@@ -294,6 +296,7 @@ ${more(html`<span id="install-tests">Field reports and install tests</span>`, ht
 <h2 id="formats">4. Formats</h2>
 <ul>
 <li>JSON: <a href="${BENCHMARK_JSON_PATH}">${BENCHMARK_JSON_PATH}</a> (the Trap Set, live), <a href="${BENCHMARK_TRAPS_PATH}">${BENCHMARK_TRAPS_PATH}</a> (traps only), <a href="/arena/dataset.json">/arena/dataset.json</a> (every public bout).</li>
+<li data-hf-dataset>Also on Hugging Face: <a href="${TRAP_SET_HF_URL}">theagentforge/forge-trap-set</a> (the public traps, one row each; same licence).</li>
 <li>JSON Schema: <a href="${BENCHMARK_SCHEMA_PATH}">per trap</a> and <a href="${BENCHMARK_FILE_SCHEMA_PATH}">whole file</a> (2020-12).</li>
 <li>Croissant 1.0 with RAI: <a href="${CROISSANT_PATH}">${CROISSANT_PATH}</a>. CITATION.cff: <a href="${BENCHMARK_PATH}/v1/CITATION.cff">${BENCHMARK_PATH}/v1/CITATION.cff</a>.</li>
 <li>Datasheet (Datasheets for Datasets) for every public dataset: <a href="${DATASHEET_PATH}">${DATASHEET_PATH}</a>.</li>

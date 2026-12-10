@@ -84,6 +84,8 @@ describe("the verifier (separate code, fails closed)", () => {
   });
   it("keeps model names, dates and times out of the number check", () => {
     expect(claimedNumbers("Claude Sonnet 5.5 and GPT-6.1 Sol, 17 Oct, 8 pm ET: 39 of 100", ["Claude Sonnet 5.5", "GPT-6.1 Sol"])).toEqual([39, 100]);
+    // Audit 30 Nov: board posts show "<1%" and ">99%" as the site does; the drafter records 1 and 99 as their facts.
+    expect(claimedNumbers("GLM 5.3 Flash: <1%\nMistral Large 4: >99%", ["GLM 5.3 Flash", "Mistral Large 4"])).toEqual([1, 99]);
   });
 });
 

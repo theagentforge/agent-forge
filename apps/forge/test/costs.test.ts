@@ -5,7 +5,7 @@ import { ANTHROPIC_GUARD_USD, ANTHROPIC_MONTHLY_LIMIT_USD, BYOK_FROM, CLAUDE_PAU
 import * as t from "../src/db/schema";
 import { getDb } from "../src/services/db";
 import { upsertHuman } from "../src/services/identity";
-import { arenaPause, monthlyCosts, noteOutOfCredit, OUT_OF_CREDIT_KV, READING_FRESH_MS } from "../src/services/costs";
+import { arenaPause, HEADLINE_PAUSED_NOTE, monthlyCosts, noteOutOfCredit, OUT_OF_CREDIT_KV, READING_FRESH_MS } from "../src/services/costs";
 import { newSession, SESSION_COOKIE } from "../src/web/session";
 import { fetchWorker, profile } from "./helpers";
 import "../src/index";
@@ -55,7 +55,7 @@ async function arenaPages() {
 describe("Arena pause state", () => {
   it("none when credit is fine and before the expiry date", async () => {
     await env.KV.put(CREDIT_KV, JSON.stringify(snap(20)));
-    expect(await arenaPause(env, BEFORE_EXPIRY)).toEqual({ openrouter: false, claude: false, notes: [] });
+    expect(await arenaPause(env, BEFORE_EXPIRY)).toEqual({ openrouter: false, claude: false, notes: [], publicNotes: [] });
   });
 
   it("OpenRouter: a $0 reading or a recent 402 pauses (Claude doesn't)", async () => {
@@ -73,7 +73,7 @@ describe("Arena pause state", () => {
   it("ADR 0147 Anthropic: the month's spend at $90 pauses Claude, with the reset date; under it doesn't; the 1st resets it", async () => {
     const T = Date.UTC(2027, 2, 20); // a month no other test spends in
     const a = await claudeSpend(ANTHROPIC_GUARD_USD - 0.01, Date.UTC(2027, 2, 2));
-    expect(await arenaPause(env, T)).toEqual({ openrouter: false, claude: false, notes: [] });
+    expect(await arenaPause(env, T)).toEqual({ openrouter: false, claude: false, notes: [], publicNotes: [] });
     await env.KV.delete(CLAUDE_SPEND_KV);
     const b = await claudeSpend(0.01, Date.UTC(2027, 2, 3));
     const e = await arenaPause(env, T);
@@ -102,7 +102,7 @@ describe("Arena pause state", () => {
     await env.KV.put(CREDIT_KV, JSON.stringify(snap(0, BEFORE_EXPIRY - READING_FRESH_MS)));
     expect((await arenaPause(env, BEFORE_EXPIRY)).openrouter).toBe(true);
     await clear();
-    expect(await arenaPause(env, BEFORE_EXPIRY)).toEqual({ openrouter: false, claude: false, notes: [] });
+    expect(await arenaPause(env, BEFORE_EXPIRY)).toEqual({ openrouter: false, claude: false, notes: [], publicNotes: [] });
   });
 
   it("lifts by itself once credit is back: a fresh reading with credit after the 402 supersedes it; an older one doesn't", async () => {
@@ -111,7 +111,7 @@ describe("Arena pause state", () => {
     await env.KV.put(CREDIT_KV, JSON.stringify(snap(25, t402 - 60_000)));
     expect((await arenaPause(env, BEFORE_EXPIRY)).openrouter).toBe(true);
     await env.KV.put(CREDIT_KV, JSON.stringify(snap(25, t402 + 60_000)));
-    expect(await arenaPause(env, BEFORE_EXPIRY)).toEqual({ openrouter: false, claude: false, notes: [] });
+    expect(await arenaPause(env, BEFORE_EXPIRY)).toEqual({ openrouter: false, claude: false, notes: [], publicNotes: [] });
     // A later reading that still shows nothing left keeps it paused.
     await env.KV.put(CREDIT_KV, JSON.stringify(snap(0, t402 + 60_000)));
     expect((await arenaPause(env, BEFORE_EXPIRY)).openrouter).toBe(true);
@@ -140,7 +140,9 @@ describe("Arena pages while paused", () => {
     for (const p of await arenaPages()) {
       expect(p.status, p.path).toBe(200);
       expect(p.text, p.path).toContain('class="notice warn arena-paused"');
-      expect(p.text, p.path).toContain("New bouts on non-Claude models are on hold");
+      // Audit 30 Nov (must-fix 6): visitors read the neutral note; "on hold" stays on /admin/costs.
+      expect(p.text, p.path).toContain(HEADLINE_PAUSED_NOTE);
+      expect(p.text, p.path).not.toContain("on hold");
     }
   });
 

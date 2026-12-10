@@ -108,7 +108,8 @@ describe("compact check answers", () => {
     const [small, big] = [bytes(compact), bytes(full)];
     console.log(`forge_check pypi:${PKG}: full ${big} bytes, compact ${small} bytes`);
     expect(big).toBeGreaterThan(9000);
-    expect(small).toBeLessThan(4000);
+    // ADR 0165: +~120 bytes for the compact `ci` offer (the forge-check Action and its setup link) in every answer.
+    expect(small).toBeLessThan(4150);
     expect(small * 3).toBeLessThan(big);
     // Data, never instructions.
     expect(AGENT_DIRECTED.exec(JSON.stringify(c.summary))?.[0] ?? null).toBeNull();

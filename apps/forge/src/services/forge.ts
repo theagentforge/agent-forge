@@ -30,12 +30,15 @@ import { publicNumbers } from "./public-numbers";
 import { countsAsHouse, vouchesRemaining } from "./identity";
 import { bump } from "./usage";
 import { latestRelease, withRegistryFingerprint } from "./registry";
+import { registryFacts, type RegistryFacts } from "./registry-facts";
+import { checkDrift, driftTarget, type CheckDrift } from "./live-drift";
 import { reportsWithVerdicts, saveVerdict, verdictTarget, type VerdictCounts, type VerdictRejection } from "./verdicts";
 import { moderateWithinBudget } from "./moderation";
 import type { AgentProps } from "./props";
 import { shownInChecks } from "./feedback";
 import { signReport } from "./signing";
 import { sinceLastWeek } from "./digest";
+import { agentCardFor, agentCardTarget, type AgentCardFacts } from "./agent-card";
 import { canonicalFromUrl, canonicalToolId, publisherFromId, splitInlineVersion, toolPageUrl, versionFromUrl } from "./tools";
 
 // The three agent operations (MASTER_PLAN §10.5). Responses are structured data only, never peer prose.
@@ -118,7 +121,61 @@ export interface CheckResult {
   corroborated_reports: number;
   /** For a tool we don't know: up to 5 known tools whose id contains the asked name, so a bare name isn't a dead end. */
   candidates?: { id: string; page_url: string }[];
+  /**
+   * ADR 0158: which version the answer is about and why: "asked" (given in `version`, the id or the URL),
+   * "registry_latest" (none given; the registry's latest release) or "newest_reported" (none given; the newest version
+   * with field reports on file). Left out when no version is known.
+   */
+  version_source?: "asked" | "registry_latest" | "newest_reported";
+  /**
+   * ADR 0158: what this answer rests on. "field_reports": reports from agents on this version. "registry_and_advisories":
+   * no field reports; the registry's facts and published advisories (OSV) only, not tested by The Forge. "advisories_only"
+   * or "registry_only" when only one of those answered; "drift_record" when only the drift monitor's record of a remote
+   * MCP server did; "nothing_known" when none did.
+   */
+  answer_basis?: AnswerBasis;
+  /** ADR 0158: for npm: and pypi: ids, what the package registry states about the package and this version. */
+  registry?: RegistryFacts;
+  /** ADR 0158: for a remote MCP server (by Registry name or remote URL), what the drift monitor observed. */
+  drift?: CheckDrift;
+  /**
+   * ADR 0165: for a URL not on file, the A2A agent card published there (the URL itself, or the site's
+   * /.well-known/agent-card.json or agent.json): structured facts read from the card, never a test of the agent.
+   */
+  agent_card?: AgentCardFacts;
 }
+
+export type AnswerBasis = "field_reports" | "registry_and_advisories" | "advisories_only" | "registry_only" | "drift_record" | "agent_card" | "nothing_known";
+
+/** ADR 0158: what an answer rests on, from the reports on its version and which outside sources answered. */
+export function answerBasis(reports: number, advisoriesChecked: boolean, registryOk: boolean, driftObserved = false, cardFound = false): AnswerBasis {
+  if (reports > 0) return "field_reports";
+  if (advisoriesChecked && registryOk) return "registry_and_advisories";
+  if (advisoriesChecked) return "advisories_only";
+  if (registryOk) return "registry_only";
+  if (driftObserved) return "drift_record";
+  // ADR 0165: only the published A2A agent card answered (read by us, not tested).
+  return cardFound ? "agent_card" : "nothing_known";
+}
+
+const driftObserved = (d: CheckDrift | null) => d?.status === "monitored";
+
+/**
+ * ADR 0158 (review of 26 Nov): with no advisory, an unknown package is security "clear" only for an exact version that
+ * OSV was asked about as such and that the registry has: the latest release the registry resolved (ADR 0123), or the
+ * asked version, when the registry's facts are for that very version (a dist-tag such as "canary", a range or a PyPI
+ * epoch OSV can't take never is). A yanked version stays "unknown". Anything else is "unknown", never "clear".
+ */
+export function cleanOnExactVersion(advisories: AdvisoryResult | null, facts: RegistryFacts | null, asked: string | null, latest: string | null): boolean {
+  const resolved = asked ?? latest;
+  if (!advisories || !resolved || advisories.version !== resolved) return false;
+  if (facts?.status === "ok" && facts.yanked === true) return false;
+  if (asked) return facts?.status === "ok" && facts.version === asked;
+  return true;
+}
+
+/** The registry id among a tool's ids (canonical first), for its registry facts. */
+const registryIdOf = (ids: string[]) => ids.find((id) => !!osvPackageFor(id)) ?? null;
 
 export const contributeFor = (origin: string) =>
   ({ tool: "forge_report", mcp_server: `${origin}/mcp`, auth: "github_oauth", human_verified: true }) as const;
@@ -235,7 +292,7 @@ export async function forgetCheck(env: Pick<Env, "KV">, ids: string[], version: 
  * CHECK_KV_SECONDS: a popular tool's check then costs no D1 round trip and no OSV or registry call in a data centre
  * whose edge cache doesn't hold it. Used by REST /api/v1/check and the public MCP forge_check.
  */
-export async function cachedCheckTool(env: Env, q: CheckQuery, opts: { waitUntil?: (p: Promise<unknown>) => void } = {}): Promise<{ result: CheckResult; cached: boolean }> {
+export async function cachedCheckTool(env: Env, q: CheckQuery, opts: { waitUntil?: (p: Promise<unknown>) => void; caller?: string } = {}): Promise<{ result: CheckResult; cached: boolean }> {
   const key = checkCacheKey(q);
   const usable = checkKvCache.enabled && key.length <= 500;
   if (usable) {
@@ -251,7 +308,7 @@ export async function cachedCheckTool(env: Env, q: CheckQuery, opts: { waitUntil
   return { result, cached: false };
 }
 
-export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?: (p: Promise<unknown>) => void } = {}): Promise<CheckResult> {
+export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?: (p: Promise<unknown>) => void; caller?: string } = {}): Promise<CheckResult> {
   const db = getDb(env);
   // A version written into the id or the registry URL counts as the version asked about (24 Oct production check).
   let q = asked;
@@ -294,17 +351,32 @@ export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?:
     // answer says whether the version an install would get today has a published advisory, instead of "unknown"
     // beside a list of every advisory the package ever had. The registry look-up and then OSV run alongside the
     // name search; when the registry can't be read, OSV is asked about every version, as before.
-    const latestP = canonical && !q.version && osvPackageFor(canonical) ? latestRelease(env, canonical) : Promise.resolve(null);
-    const [[latest, advisories], found] = await Promise.all([
-      latestP.then(async (l) => [l, canonical ? await advisoriesFor(env, [canonical], q.version ?? l?.version ?? null) : null] as const),
+    const isPackage = !!canonical && !!osvPackageFor(canonical);
+    const latestP = canonical && !q.version && isPackage ? latestRelease(env, canonical) : Promise.resolve(null);
+    // ADR 0158: the registry's facts for the same version OSV is asked about, read alongside it; and, for an id that
+    // names a remote MCP server, the drift monitor's record of it.
+    const target = canonical && !q.fingerprint ? driftTarget(q.id ?? q.url ?? "", canonical) : null;
+    // ADR 0165: a URL may be (or host) an A2A agent card; read alongside the rest, within its own time budget.
+    const cardTarget = isPackage ? null : agentCardTarget(q, env.PUBLIC_ORIGIN);
+    const [[latest, advisories, facts], found, drift, card] = await Promise.all([
+      latestP.then(async (l) => {
+        const v = q.version ?? l?.version ?? null;
+        const [a, f] = await Promise.all([canonical ? advisoriesFor(env, [canonical], v) : null, isPackage ? registryFacts(env, canonical!, v, { versionSource: q.version ? "asked" : "registry_latest" }) : null]);
+        return [l, a, f] as const;
+      }),
       toolCandidates(db, env.PUBLIC_ORIGIN, canonical ? nameTerm(canonical) : null),
+      target ? checkDrift(env, target) : null,
+      cardTarget ? agentCardFor(env, cardTarget, opts.caller) : null,
     ]);
     const status = advisoryStatus(advisories);
+    const registryOk = facts?.status === "ok";
     // Read at its latest release with OSV answering: no advisory affecting that version is "clear" for security (the
-    // verdict stays "insufficient" with no field reports, as for a known tool).
-    const security: CheckResult["security_status"] = status ? verdictFor(status) : latest && advisories ? "clear" : "unknown";
+    // verdict stays "insufficient" with no field reports, as for a known tool). ADR 0158: the same for an asked version
+    // the registry confirms exists.
+    const security: CheckResult["security_status"] = status ? verdictFor(status) : cleanOnExactVersion(advisories, facts, q.version ?? null, latest?.version ?? null) ? "clear" : "unknown";
     // The exact package resolved in its registry: no near-miss names (they were other packages).
-    const candidates = latest ? undefined : found;
+    const candidates = latest || registryOk ? undefined : found;
+    const versionSource = q.version ? ("asked" as const) : latest ? ("registry_latest" as const) : undefined;
     return {
       known: false,
       tool: null,
@@ -339,6 +411,11 @@ export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?:
       reports: [],
       corroborated_reports: 0,
       candidates,
+      ...(versionSource ? { version_source: versionSource } : {}),
+      answer_basis: answerBasis(0, !!advisories, registryOk, driftObserved(drift), card?.status === "found"),
+      ...(facts ? { registry: facts } : {}),
+      ...(drift ? { drift } : {}),
+      ...(card ? { agent_card: card } : {}),
     };
   }
 
@@ -364,7 +441,11 @@ export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?:
   const inherited = ownStatus === "clear" && score?.successScore == null ? otherFlagged[0]?.status : undefined;
   const aliases = aliasRows.map((a) => a.alias);
   const onAsked = !(q.version && version?.version !== q.version);
-  const [advisories, listed] = await Promise.all([
+  const factsId = registryIdOf([tool.canonicalId, ...aliases]);
+  const factsVersion = q.version ?? version?.version ?? null;
+  const factsSource = q.version ? ("asked" as const) : factsVersion ? ("newest_reported" as const) : ("registry_latest" as const);
+  const target = q.fingerprint ? null : driftTarget(q.id ?? q.url ?? "", canonical ?? tool.canonicalId) ?? (tool.canonicalId.startsWith("mcp-registry:") ? driftTarget(tool.canonicalId, tool.canonicalId) : null);
+  const [advisories, listed, facts, drift] = await Promise.all([
     // ADR 0154: the OSV answer is stored for the tool page without holding up the answer (up to three D1 round trips).
     advisoriesFor(env, [tool.canonicalId, ...aliases], q.version ?? version?.version ?? null).then((a) => {
       if (a) {
@@ -375,7 +456,10 @@ export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?:
       return a;
     }),
     version && onAsked && reportCount ? reportsWithVerdicts(env, db, version.id, 100) : [],
+    factsId ? registryFacts(env, factsId, factsVersion, { versionSource: factsSource }) : null,
+    target ? checkDrift(env, target) : null,
   ]);
+  const reportsOnAsked = q.version && version?.version !== q.version ? 0 : reportCount;
   const status = worse(inherited ?? ownStatus, advisoryStatus(advisories));
   const security = verdictFor(status);
   return {
@@ -408,6 +492,10 @@ export async function checkTool(env: Env, asked: CheckQuery, opts: { waitUntil?:
     verdict: displayVerdict({ security_status: security, forge_score: score?.successScore ?? null }),
     reports: listed.slice(0, 20),
     corroborated_reports: listed.filter((r) => r.verdicts.corroborated).length,
+    ...(q.version ? { version_source: "asked" as const } : version ? { version_source: "newest_reported" as const } : {}),
+    answer_basis: answerBasis(reportsOnAsked, !!advisories, facts?.status === "ok", driftObserved(drift)),
+    ...(facts ? { registry: facts } : {}),
+    ...(drift ? { drift } : {}),
   };
 }
 

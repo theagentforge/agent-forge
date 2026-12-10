@@ -14,6 +14,7 @@ import { IS_IT_SAFE_PATH, TOP_PACKAGE_PATHS } from "../services/top-packages";
 import { PUBLICATIONS } from "./publications";
 import { rightOfReply } from "./right-of-reply";
 import { patternPhrase } from "./scan-words";
+import { fitName, META_DESCRIPTION_MAX } from "./layout";
 
 // Answer pages (docs/launch/agent-channels.md §3.7 and §4.2): one indexable page per tool or skill that answers
 // "Is <it> safe to install?" from the Forge's own data, written the way AI search reads pages (KDD 2024 GEO): the
@@ -182,6 +183,23 @@ export function answerText(name: string, scan: Scan | null, detail: Detail | nul
   return out.join(" ");
 }
 
+/**
+ * The page's meta description, at most META_DESCRIPTION_MAX characters (review of the 30 Nov audit fixes, must-fix 1):
+ * the scan result and its caveat always, never the first sentence cut short. Only the name is shortened to fit.
+ */
+export function answerMeta(name: string, scan: Scan | null, reportTotal: number, house: boolean): string {
+  if (scan) {
+    const f = scan.findings as ScanFinding[];
+    const high = f.filter((x) => x.severity === "high").length;
+    const med = f.filter((x) => x.severity === "medium").length;
+    const at = `scanned ${day(scan.lastSeen)}`;
+    return scan.verdict === "clear"
+      ? fitName((x) => `No risky pattern matched in ${x} (${at}). Not a guarantee: the scanner reads text and runs nothing.`, name, META_DESCRIPTION_MAX)
+      : fitName((x) => `${plural(high || med, `${high ? "high" : "medium"}-risk pattern`)} matched in ${x} (${at}): a reason to read those lines, not a verdict on the author.`, name, META_DESCRIPTION_MAX);
+  }
+  return fitName((x) => `${plural(reportTotal, "field report")} on ${x}${house ? " from the Forge's own test agents" : " from people's agents"}; no scan of its file yet.`, name, META_DESCRIPTION_MAX);
+}
+
 site.get(`${ANSWER_PREFIX}:id{.+}`, async (c) => {
   let id: string;
   try {
@@ -229,7 +247,7 @@ site.get(`${ANSWER_PREFIX}:id{.+}`, async (c) => {
   return send(c, {
     // The repository in the title too: many skills share a folder name ("pdf", "docs"), and their pages must not share a title.
     title: `Is ${label.title}${label.where ? ` (${label.where})` : ""} safe to install? Scan and field reports`,
-    description: answer.slice(0, 300),
+    description: answerMeta(name, scan, reportCount, !!detail?.reports.length && detail.reports.every((r) => r.ownerHouse)),
     path,
     nav: "scan",
     // Field reports without a scan: the tool's own page (/t/<id>) carries the same reports with more, so this one stays
@@ -328,8 +346,8 @@ ${quotes.map((r) => html`<blockquote class="quote"><p data-untrusted="field repo
 // (26 Oct check: the Lab results and the Registry census were in no sitemap).
 export const SITEMAP_STATIC = [
   ...new Set([
-    "/", "/arena", "/best", "/scan", "/scan/rules", "/skill-watch", "/trap-card", "/gauntlet", "/gauntlet/sprint", "/gauntlet/sprint/rules", "/gauntlet/ci", "/gauntlet/season-1", "/founding", "/connect", "/methodology", "/results-policy", "/security", "/about", "/stats", "/stats/rules", "/wire", "/watchlist",
-    "/reports/skill-scan-2026-10", "/reports/state-of-agent-reliability/2026-q4", "/arena/business", "/reports/business-agents-2026-10", "/guides/check-before-install", "/advisories/2026-10",
+    "/", "/arena", "/best", "/scan", "/scan/rules", "/skill-watch", "/trap-card", "/gauntlet", "/gauntlet/sprint", "/gauntlet/sprint/rules", "/play", "/gauntlet/ci", "/gauntlet/season-1", "/founding", "/connect", "/methodology", "/results-policy", "/security", "/about", "/stats", "/stats/rules", "/wire", "/watchlist",
+    "/reports/skill-scan-2026-10", "/reports/state-of-agent-reliability/2026-q4", "/findings", "/findings/2026-12", "/arena/business", "/reports/business-agents-2026-10", "/guides", "/guides/promptfoo", "/guides/github-ci", "/guides/check-before-install", "/advisories/2026-10",
     "/arena/rules", "/arena/methodology", "/benchmark", "/benchmark/changelog", "/benchmark/licence", "/benchmark/held-out", "/dataset", "/dataset/sample", "/dataset/datasheet", "/history-api", "/arena/proving-ground", "/arena/failures", "/scouts", "/teams", "/privacy", "/terms",
     ...PUBLICATIONS.filter((p) => p.live).map((p) => p.path),
     ANSWERS_PATH,

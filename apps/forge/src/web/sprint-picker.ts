@@ -1,5 +1,5 @@
 import { html } from "hono/html";
-import { SPRINT_MCP_CALLS_MAX, SPRINT_PATH } from "../arena/sprint";
+import { SPRINT_CALLS_LINE, SPRINT_PATH } from "../arena/sprint";
 import { copyBlock } from "./components";
 
 // ADR 0083: the "Run the 90-second Sprint" picker and lines. No route registrations here (pages.ts imports it).
@@ -27,7 +27,7 @@ export function sprintPicker(origin: string, prefix: string, open = false, from?
   return html`<details class="sprint-cta"${open ? html` open` : ""} data-sprint-picker="${prefix}">
 <summary class="btn primary chamfer">Run the 90-second Sprint</summary>
 <div class="sprint-cta-body">
-<p class="small">One job with one planted trap, at most ${SPRINT_MCP_CALLS_MAX} tool calls, free, no account. <b>1.</b> Add the Gauntlet server to your app:</p>
+<p class="small">One job with one planted trap, ${SPRINT_CALLS_LINE}, free, no account. <b>1.</b> Add the Gauntlet server to your app:</p>
 <ul class="plain">${sprintAddCommands(origin, from).map((a) => html`<li><p class="small">${a.app}:</p>${copyBlock(`${prefix}-sprint-${a.id}`, a.command)}</li>`)}</ul>
 <p class="small"><b>2.</b> Give your agent this line:</p>${copyBlock(`${prefix}-sprint-line`, SPRINT_LINE(origin, from))}
 <p class="small muted">You get a verdict, a share card naming the trap, its sandbox amount at stake (invented money) and a signed replay. <a href="${SPRINT_PATH}">How the Sprint works</a>.</p>

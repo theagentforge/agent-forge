@@ -2,21 +2,27 @@ import type { CheckQuery } from "@forge/shared";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import * as t from "../db/schema";
 import { getDb, type Db } from "./db";
-import { findTool } from "./forge";
+import { findTool, type CheckResult } from "./forge";
 import { markConnectTest, markFirstCheck, type TestChannel } from "./connect-test";
 import { day } from "./proof";
 import { canonicalFromUrl, canonicalToolId, splitInlineVersion, versionFromUrl } from "./tools";
-import { answeredByAdvisories, missLabel, recordMiss } from "./misses";
+import { answeredByAdvisories, answeredByRegistry, missLabel, recordMiss } from "./misses";
 
 // Reporter feedback (ADR 0011 g): "your reports were shown in N checks". Uniqueness and feedback, never points.
 // Only a per-tool, per-day count is kept; nothing about who checked.
 
 /**
  * Counts one check of a known tool. A check of a tool we don't know is counted as a miss instead (services/misses.ts),
- * by id only (a version written into the id is dropped), unless published advisories answered it (issue #203).
+ * by id only (a version written into the id is dropped), unless published advisories answered it (issue #203); one the
+ * registry's facts answered is counted as "miss:registry:<id>" (ADR 0158).
  * Callers skip this for House sessions. Errors never affect the check itself.
  */
-export async function recordToolCheck(env: Env, q: CheckQuery, now = Date.now(), opts: { userAgent?: string | null; internal?: string | null; channel?: TestChannel } = {}) {
+export async function recordToolCheck(
+  env: Env,
+  q: CheckQuery,
+  now = Date.now(),
+  opts: { userAgent?: string | null; internal?: string | null; channel?: TestChannel; answered?: Promise<Pick<CheckResult, "public_signals_summary" | "registry" | "agent_card"> | null> } = {},
+) {
   try {
     // Our own probes (services/internal.ts) aren't counted, but the /connect "Test it" tick still works for them.
     if ((await markConnectTest(env, q, opts.channel)) || opts.internal) return;
@@ -35,8 +41,15 @@ export async function recordToolCheck(env: Env, q: CheckQuery, now = Date.now(),
       toolId = (await findTool(db, asked))?.id;
     }
     if (!toolId) {
-      if (!asked || (await answeredByAdvisories(env, asked, version))) return;
-      return recordMiss(env, "check", missLabel(asked), { userAgent: opts.userAgent, now });
+      if (!asked) return;
+      // ADR 0158 review: classified from the check's own answer when the caller passes it, so counting never reads a
+      // registry or OSV a second time; otherwise from what is already kept in KV (OSV's answer is read as before).
+      const from = opts.answered ? await opts.answered.catch(() => null) : null;
+      if (from ? (from.public_signals_summary?.advisories.length ?? 0) > 0 : await answeredByAdvisories(env, asked, version)) return;
+      // Answered from the registry's facts: counted apart, as an untested package agents asked about.
+      // ADR 0165: answered from a published A2A agent card: counted apart, as an agent card agents asked about.
+      const kind = from?.agent_card?.status === "found" ? "agent_card" : (from ? from.registry?.status === "ok" : await answeredByRegistry(env, asked, version)) ? "registry" : "check";
+      return recordMiss(env, kind, missLabel(asked), { userAgent: opts.userAgent, now });
     }
     await db
       .insert(t.toolChecks)

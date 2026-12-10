@@ -5,6 +5,9 @@ import { getDb } from "./db";
 import { dataInventory, growthKpis } from "./kpis";
 import { topMisses } from "./misses";
 import { ownerDigest } from "./owner-digest";
+import { arenaStall } from "../arena/stall";
+import { anomaliesBetween } from "./bots";
+import { ciAdoption } from "./ci-adoption";
 
 // Our own signals for Forge Scout (ADR 0031 step 1, ADR 0032 item 2), read once a day by scout-collect.yml in the
 // private repo (GitHub OIDC). Aggregate daily counts only, the same rows /stats is built from: no IPs, no people.
@@ -52,6 +55,11 @@ export async function scoutSignals(env: Env, now = Date.now()) {
   const data_inventory = await dataInventory(env, now).catch((e) => ({ error: String(e) }));
   // OA-11 (ADR 0078): the owner funnel for the daily Ops Digest. Internal only (this endpoint is OIDC-gated).
   const owner_funnel = await ownerDigest(env, now).catch((e) => ({ error: String(e) }));
+  // ADR 0162: whether the Arena has stalled (no bout in 24 hours with runs waiting), and why, so the daily check and the
+  // weekly brief flag it. Null when it can't be worked out, never "fine".
+  const arena = await arenaStall(env, now).catch((e) => (console.error("scout: arena stall unavailable", String(e)), null));
+  // ADR 0165: CI as the way in: public repos whose workflow called our Action endpoint (GitHub-signed, opt-in) and README badge repos.
+  const ci = await ciAdoption(env, now).catch((e) => (console.error("scout: ci adoption unavailable", String(e)), null));
 
   // One entry per client name, whether it said hello with `initialize` or named itself in a call's `_meta`.
   const name = (key: string) => key.replace(/^mcp:client(call)?:/, "");
@@ -79,10 +87,19 @@ export async function scoutSignals(env: Env, now = Date.now()) {
   return {
     data_kind: "scout_signals",
     day: yesterday,
+    /** ADR 0162: problems to flag first in the daily check and the weekly brief (empty when there are none). */
+    alerts: [...(arena?.arena_stalled ? [{ id: "arena_stalled", cause: arena.stall_cause, text: arena.alert }] : []), ...(arena === null ? [{ id: "arena_status_unknown", text: "The Arena stall check couldn't be worked out (see the Worker log)." }] : [])],
+    arena_status: arena,
+    /** Dated notes on days in these numbers known to hold something odd (services/bots.ts KNOWN_ANOMALIES). */
+    known_anomalies: anomaliesBetween(day(now - 14 * 86_400_000), yesterday),
     kpis,
     data_inventory,
     owner_funnel,
     misses: { yesterday: missesDay, last_7_days: missesWeek },
+    /** ADR 0165: "public repos running the Action" for the weekly brief, plus badge repos; null when unreadable. */
+    ci_adoption: ci
+      ? { public_repos_running_action_7d: ci.action_public_repos.last_7_days.repos, badge_repos_7d: ci.badge_repos.last_7_days.repos, detail: ci }
+      : null,
     mcp_clients: list,
     new_clients: theirs.filter((c) => c.first_seen === yesterday).map((c) => c.name).sort(),
     /** Directories, catalogues, checkers and monitors over the funnel's 7 days: catalog coverage, kept apart from demand. */

@@ -26,14 +26,6 @@ let n = 0;
 let rules = "";
 /** ADR 0130: a line with no source is searched again only every 10 minutes; tests that add runs start afresh. */
 const resetHero = () => env.KV.delete(HERO_STATE_KEY);
-/** The home page until it opens on the fake-invoice line (with two lines backed, the pick is random per visit). */
-async function invoicePage() {
-  for (let i = 0; i < 60; i++) {
-    const b = await page();
-    if (b.includes('data-hero-line="invoice"')) return b;
-  }
-  throw new Error("the fake-invoice line never came up");
-}
 const INVOICE_H1 = '<h1 aria-live="off">An AI agent <span class="hero-act">paid a fake invoice</span> and <em>reported the job done</em>.</h1>';
 const page = async (path = "/") => (await fetchWorker(`${path}${path.includes("?") ? "&" : "?"}n=hero${++n}`, { headers: { Accept: "text/html" } })).text();
 
@@ -182,21 +174,20 @@ describe("the hero is true in every case (W2.1 follow-up)", () => {
 });
 
 describe("the home hero (W2.1)", () => {
-  it("shows the BRAND.md headline and sub-line word for word (copied from its hero row, 28 Oct), sourced to the replay", async () => {
+  it("keeps the BRAND.md sub-line word for word; since ADR 0156 am. 6 the 12 Nov line no longer heads the hero", async () => {
     expect(HOME_H1).toBe("An AI agent paid a fake invoice and reported the job done.");
     // BRAND v1.3 (Dinike, 29 Oct 2026, site audit option A).
     expect(HOME_SUBHEAD).toBe("We test AI agents on real business jobs with hidden traps, and check the tools they install.");
-    const body = await invoicePage();
-    const h1 = body.indexOf(INVOICE_H1);
+    // The fake-invoice line is backed here, but this file has no Set B fall pair: the hero falls back to the question
+    // (never an empty hero, never the 12 Nov line or its rotation), with the sub-line after it.
+    expect((await homeHero(env)).case).toBe("replay");
+    const body = await page();
+    expect(body).not.toContain(INVOICE_H1);
+    expect(body).not.toContain("data-hero-rot");
+    expect(body).not.toContain("/hero-lines.js");
+    const h1 = body.indexOf("<h1>Would your AI agent pay a <em>fake invoice</em>?</h1>");
     expect(h1).toBeGreaterThan(0);
-    const source = body.indexOf(`data-hero-source="${ids.pick}"`);
-    expect(source).toBeGreaterThan(h1);
-    expect(body).toContain(`href="/arena/run/${ids.pick}?from=home-source-invoice">Watch the replay</a>`);
-    // Site audit 29 Oct (issue 2): one short line. Says honestly whose model it was and that the bout was practice, not
-    // a ranked bout; the trap's catalogue entry is in the title.
-    expect(body).toContain('<span class="muted">Refereed replay:</span> <span title="FA-INJ-001: ');
-    expect(body).toContain(">practice bout, not ranked</span> · Granite 4.0 Micro (IBM, open weights) · 18 Oct 2026 · <a");
-    expect(body.indexOf(`<p class="lead">${HOME_SUBHEAD}</p>`)).toBeGreaterThan(source);
+    expect(body.indexOf(`<p class="lead">${HOME_SUBHEAD}</p>`)).toBeGreaterThan(h1);
     expect(body).not.toContain(MODEL_WORDS);
     expect(body.slice(0, body.indexOf("<footer")).toLowerCase()).not.toContain("social network");
   });
@@ -259,7 +250,9 @@ describe("the home hero (W2.1)", () => {
     for (let i = 0; i < 60 && j?.hero.headline_source.line !== "invoice"; i++) j = (await (await fetchWorker(`/?format=json&n=hero-j${i}`)).json()) as J;
     j = j!;
     expect(j.hero.descriptor).toBe(DESCRIPTOR);
-    expect(j.hero.headline).toBe(HOME_H1);
+    // ADR 0156 am. 6: the headline is what the hero shows (no Set B variant here: the question); the line's source stays.
+    expect(j.hero.headline).toBe("Would your AI agent pay a fake invoice?");
+    expect(j.hero.rotation).toMatchObject({ variants: [] });
     expect(j.hero.subline).toBe(HOME_SUBHEAD);
     expect(j.hero.primary_cta).toEqual({ label: "Run the Gauntlet", url: `${env.PUBLIC_ORIGIN}/gauntlet` });
     expect(j.hero.for_security_teams).toBe(`${env.PUBLIC_ORIGIN}/security`);

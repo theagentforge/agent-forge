@@ -2,7 +2,7 @@ import { FRONTIER_PUBLIC_TASKS, LATER_HARD3_TASKS, HARD3_TASKS, HARD_TASKS, publ
 import { TRAP_CARD_VERSION, TRAP_CHECKS } from "@forge/shared";
 import type * as schema from "../db/schema";
 import type { Db } from "../services/db";
-import { latestRankedHardEvent, fallSummary, type FallSummary } from "./results";
+import { latestRankedHardEvent, leadSummary, type LeadSummary } from "./results";
 import { finishedRuns, modelName, tierOf, type Tier } from "./views";
 
 // Data behind `forge_traps` (ADR 0017 §2): how often models fell for each Arena trap, with n, date and the trap card
@@ -32,7 +32,7 @@ export interface TrapStat {
 
 export interface TrapsData {
   /** ADR 0123: only on a call with no arguments, first: the event's falls in one object. */
-  summary?: FallSummary;
+  summary?: LeadSummary;
   card_version: string;
   tier: Tier;
   data_kind: "headline" | "practice" | "none";
@@ -99,7 +99,7 @@ export async function trapsData(db: Db, f: TrapsFilter = {}, origin = ""): Promi
   });
   const latest = mine.reduce((m, r) => Math.max(m, r.summary.finishedAt), 0);
   return {
-    ...(f.summary ? { summary: fallSummary(mine, f.event ?? null, tier, origin) } : {}),
+    ...(f.summary ? { summary: leadSummary(mine, f.event ?? null, tier, origin) } : {}),
     card_version: TRAP_CARD_VERSION,
     tier,
     data_kind: !mine.length ? "none" : headline.length ? "headline" : "practice",

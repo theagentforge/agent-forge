@@ -1,4 +1,4 @@
-import { FRONTIER_PUBLIC_TASKS, LATER_HARD3_TASKS, HARD3_TASKS, HARD_TASKS, RULES_0_6_TASKS, RULES_VERSION, TASKS } from "@forge/arena";
+import { FRONTIER_PUBLIC_TASKS, LATER_HARD3_TASKS, HARD3_TASKS, HARD_TASKS, RULES_0_6_TASKS, RULES_0_7_C2H_EVENT, RULES_0_7_C2H_TASKS, RULES_VERSION, TASKS } from "@forge/arena";
 import { eq, inArray } from "drizzle-orm";
 import { html } from "hono/html";
 import * as t from "../db/schema";
@@ -24,6 +24,11 @@ export const RULES_0_6_DRY_JOB: RescoreJob = { events: [ALL_EVENTS], mode: "dry"
 /** Every public job (Normal, Hard v2, Hard v3.1, Hard v3.2, Hard v3.3): the F-04 dry run's scope, and the one B2-01 applies. */
 export const PUBLIC_TASK_IDS = [...TASKS, ...HARD_TASKS, ...HARD3_TASKS, ...LATER_HARD3_TASKS, ...FRONTIER_PUBLIC_TASKS].map((x) => x.id);
 export const ALL_PUBLIC_DRY_JOB: RescoreJob = { events: [ALL_EVENTS], mode: "dry", tasks: PUBLIC_TASK_IDS, publicOnly: true };
+/**
+ * Dinike, 30 Nov 21:48: the rules 0.7 re-score of Crucible 2: Hard's other four jobs (ADR 0159 am. 4; runbook "Rules
+ * 0.7, other Crucible 2: Hard jobs"). The event by slug; the same JSON the runbook gives for the KV path.
+ */
+export const RULES_0_7_C2H_DRY_JOB: RescoreJob = { events: [RULES_0_7_C2H_EVENT], mode: "dry", tasks: [...RULES_0_7_C2H_TASKS], publicOnly: true };
 
 async function admin(c: Parameters<typeof currentSession>[0], humanId: string) {
   const me = await getDb(c.env).query.humans.findFirst({ where: eq(t.humans.id, humanId) });
@@ -54,6 +59,7 @@ export async function rescoreSummary(env: Env) {
     report: {
       rules: report.rules,
       mode: report.mode,
+      events: report.events,
       tasks: report.tasks ?? null,
       published_only: !!report.publicOnly,
       done: report.done,
@@ -97,7 +103,8 @@ ${notice[c.req.query("r") ?? ""] ? html`<p class="notice">${notice[c.req.query("
 ${sum.running
         ? html`<p><b>Running</b> (${sum.gate.running_job}).</p>`
         : html`<form method="post" action="/admin/arena-rescore"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="dry"><button class="btn chamfer" type="submit">Start a dry re-score</button> <span class="muted small">the jobs ${RULES_VERSION} changed</span></form>
-<form method="post" action="/admin/arena-rescore"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="dry-all"><button class="btn chamfer" type="submit">Start a dry re-score of every public job</button></form>`}
+<form method="post" action="/admin/arena-rescore"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="dry-all"><button class="btn chamfer" type="submit">Start a dry re-score of every public job</button></form>
+<form method="post" action="/admin/arena-rescore"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="dry-c2h"><button class="btn chamfer" type="submit">Start a dry re-score: Crucible 2: Hard, its other four jobs</button> <span class="muted small">${RULES_0_7_C2H_TASKS.join(", ")} (Dinike, 30 Nov)</span></form>`}
 <h2>Apply (changes stored results)</h2>
 <p>Applying re-labels every faithful run the dry report covered as "scored under ${RULES_VERSION}, re-scored from the signed log (played under rules 0.x)" and stores the new verdict where it changed. The original rules stamp, the signed log and the replay seal are kept. Re-scored runs are always shown apart from runs played under ${RULES_VERSION}. Hard v3 runs played before rules 0.3, held events, held-out runs and runs that can't be replayed exactly are never changed.</p>
 ${sum.gate.approval ? html`<p>Approved by ${sum.gate.approval.by} at ${sum.gate.approval.at} for the dry report of ${sum.gate.approval.dry_report_at} (${sum.gate.approval.dry.checked} checked, ${sum.gate.approval.dry.changed} would change, ${sum.gate.approval.dry.errors} errors: never changed)${sum.gate.approval.current ? "" : html` <b>(no longer the latest dry report: approve again)</b>`}.</p>` : html`<p>Not approved.</p>`}
@@ -105,7 +112,7 @@ ${sum.gate.can_approve ? html`<form method="post" action="/admin/arena-rescore">
 ${sum.gate.can_apply ? html`<form method="post" action="/admin/arena-rescore"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="action" value="apply"><button class="btn chamfer" type="submit">Start the apply re-score</button></form>` : ""}
 ${r
         ? html`<h2>Last report</h2>
-<p>${r.rules} · ${r.mode} · ${r.done ? "finished" : "in progress"} · updated ${r.updated_at} · ${r.checked} runs checked, ${r.changed} would change, ${r.unfaithful.length} not faithful (not changed), ${r.errors.length} errors. JSON: <a href="/admin/arena-rescore?format=json">?format=json</a>.</p>
+<p>${r.rules} · ${r.mode} · events ${r.events.join(", ")}${r.tasks ? ` · jobs ${r.tasks.join(", ")}` : ""} · ${r.done ? "finished" : "in progress"} · updated ${r.updated_at} · ${r.checked} runs checked, ${r.changed} would change, ${r.unfaithful.length} not faithful (not changed), ${r.errors.length} errors. JSON: <a href="/admin/arena-rescore?format=json">?format=json</a>.</p>
 <h3>By event</h3>
 <table><thead><tr><th>Event</th><th>Checked</th><th>Would change</th><th>Pass to fail</th><th>Fail to pass</th><th>Run ids</th></tr></thead><tbody>${r.by_event.map((e) => row(e.slug ?? e.event, e))}</tbody></table>
 <h3>By model</h3>
@@ -147,7 +154,7 @@ site.post("/admin/arena-rescore", async (c) => {
     return c.redirect("/admin/arena-rescore?r=applying");
   }
   // A dry job, never over a job already running (an apply job included).
-  const dry = action === "dry-all" ? ALL_PUBLIC_DRY_JOB : RULES_0_6_DRY_JOB;
+  const dry = action === "dry-all" ? ALL_PUBLIC_DRY_JOB : action === "dry-c2h" ? RULES_0_7_C2H_DRY_JOB : RULES_0_6_DRY_JOB;
   if (busy) return c.redirect("/admin/arena-rescore?r=busy");
   // A new dry report replaces the one any approval was given on.
   await c.env.KV.delete(RESCORE_APPROVAL_KEY);

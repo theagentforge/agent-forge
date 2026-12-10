@@ -165,9 +165,13 @@ const scanResultPage = (c: Parameters<typeof send>[0], body: unknown, url: strin
 
 /** The agent skill file, served from static assets; the Worker sees it first only to count fetches (pages.ts). */
 // CORS-open like the other discovery files, so a browser-based agent on another site can read them too.
-const openAsset = async (c: { env: Env; req: { url: string; raw: Request } }, path: string) => {
+export const openAsset = async (c: { env: Env; req: { url: string; raw: Request } }, path: string) => {
   const res = await c.env.ASSETS.fetch(new Request(new URL(path, c.req.url), { headers: c.req.raw.headers }));
   const headers = new Headers(res.headers);
+  // Audit 30 Nov (must-fix 7): the asset store sends text/plain with no charset, so clients that default text/* to
+  // ISO-8859-1 (Python requests) turned every em dash into mojibake. These files are UTF-8; say so.
+  const type = headers.get("Content-Type");
+  if (res.ok && type && /^text\//i.test(type) && !/charset=/i.test(type)) headers.set("Content-Type", `${type}; charset=utf-8`);
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("X-Content-Type-Options", "nosniff");
   return new Response(res.body, { status: res.status, headers });

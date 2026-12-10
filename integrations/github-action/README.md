@@ -38,6 +38,32 @@ and a changed verdict or security status. The job summary ends with each answer'
 The file holds only the tool ids and the counts the Forge answered. It stays in your repository's Actions cache, is
 never committed and is never sent anywhere. Without `state-file` nothing is remembered.
 
+## README badge
+Show that your repository runs the check:
+
+```markdown
+[![checked by The Forge](https://theagentforge.io/badge/checked.svg?repo=OWNER/REPO)](https://theagentforge.io/check?from=badge-checked)
+```
+
+The badge says "checked by The Forge". To add the date of your last run, turn on `count-repo` and give the job
+`id-token: write`. The Action then sends one GitHub OIDC token after the checks. GitHub signs it; it names the
+repository and says whether it is public. The Forge counts runs of public repositories only and keeps the date of the
+last one. Nothing else about the repository is sent. Off by default.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  forge-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: theagentforge/forge-check@v1
+        with:
+          count-repo: true
+```
+
 ## Also in this repo: skill scan for pull requests
 [`theagentforge/skill-scan`](https://github.com/theagentforge/skill-scan) scans the agent skills and instruction files in each pull request (SKILL.md,
 AGENTS.md, CLAUDE.md, Cursor and Copilot rules) for hidden instructions, piped installs and key theft. It runs on

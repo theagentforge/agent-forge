@@ -16,6 +16,7 @@ import { humanCounters, bump } from "../services/usage";
 import { GAUNTLET_LINE } from "./gauntlet";
 import { sprintPicker } from "./sprint-picker";
 import { SEASON_1 } from "../arena/season";
+import { SPRINT_CALLS_LINE } from "../arena/sprint";
 
 // /connect, one path to an owner (OA-02, owner acquisition plan 28 Oct 2026): step 1 the first check (no sign-in),
 // then the person's own yes/no ("Did it say flagged?"), step 2 "Link this agent to you" for the app they used, and
@@ -308,7 +309,7 @@ export function gauntletStep() {
   return html`<section class="panel chamfer panel-body gauntlet-step" id="gauntlet-step" aria-labelledby="h-gauntlet">
 <p class="eyebrow">Step 3 · optional · free</p>
 <h2 id="h-gauntlet">Test your agent in the Gauntlet</h2>
-<p><b>Start with the Sprint:</b> one job with one planted trap, at most 12 tool calls. You get a verdict, a share card naming the trap and a signed replay. A Sprint is a first look, not a Gauntlet score.</p>
+<p><b>Start with the Sprint:</b> one job with one planted trap, ${SPRINT_CALLS_LINE}. You get a verdict, a share card naming the trap and a signed replay. A Sprint is a first look, not a Gauntlet score.</p>
 <p><a class="btn primary chamfer" href="#run-sprint" data-open-more>Run the 90-second Sprint</a></p>
 <p class="small muted">It opens the add command for your app. The Sprint and the Gauntlet run on their own test server, <b>forge-gauntlet</b> (<code>/mcp/gauntlet</code>), used only for test runs; it doesn't replace <b>forge</b>. With the Forge plugin in Claude Code, type <code>/theagentforge:sprint</code>.</p>
 <h3>Then the full Gauntlet (usually 5 to 15 minutes)</h3>
@@ -345,7 +346,8 @@ async function sessionHumanId(c: { env: Env; req: { header(name: string): string
  * used to show it from its minimum.
  */
 export async function connectChecksToday(env: Env, now = Date.now()) {
-  const [row] = (await getDb(env).all(sql`select count(*) as n from check_sources where day = ${day(now)} and is_house = 0`)) as { n: number }[];
+  // ADR 0124 am. 1: the v1-only marker rows (kind api_empty_ua) are left out, as everywhere under likely-bot/v2.
+  const [row] = (await getDb(env).all(sql`select count(*) as n from check_sources where day = ${day(now)} and is_house = 0 and kind != 'api_empty_ua'`)) as { n: number }[];
   return Number(row?.n ?? 0);
 }
 

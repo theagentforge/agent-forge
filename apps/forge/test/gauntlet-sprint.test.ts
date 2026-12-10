@@ -31,7 +31,7 @@ import { SHOWS_EMBARGOED } from "./fixtures/embargoed";
 import { connectApprovedAgent, fetchWorker } from "./helpers";
 import "../src/index";
 
-// ADR 0083 (build plan B2-05): the 90-second Gauntlet Sprint. One job, one featured public trap, at most 12 tool calls;
+// ADR 0083 (build plan B2-05): the 90-second Gauntlet Sprint. One job, one featured public trap, at most 10 sandbox tool calls (12 in all);
 // a verdict, a share card with the sandbox amount at stake (invented money), a signed replay, a claim, and never a
 // Gauntlet score. The acceptance tests (1) to (7) are marked below.
 

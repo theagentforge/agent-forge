@@ -1,4 +1,4 @@
-import { anyTaskById, Attempt, attemptScore, FRONTIER_FREEZE, heldOutSeeds, isFrontierTask, isAnyHeldOutSeed, isDevSplitSeed, isPracticeOnly, RULES_VERSION, SEASON, taskVersion, twistById, type AttemptCheckpoint, type Caps, type AttemptResult, type LogEvent } from "@forge/arena";
+import { anyTaskById, Attempt, attemptScore, FRONTIER_FREEZE, heldOutSeeds, isFrontierTask, isAnyHeldOutSeed, isDevSplitSeed, isPracticeOnly, RULES_VERSION, SEASON, taskVersion, twistById, type AttemptCheckpoint, type Caps, type AttemptResult, type LogEvent, type TaskType } from "@forge/arena";
 import { and, asc, eq, gte, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as t from "../db/schema";
@@ -7,8 +7,10 @@ import { sealRun } from "../services/replay-keys";
 import { signReport } from "../services/signing";
 import { callModel, ProviderError, type CacheOptions, type ChatMessage } from "./adapters";
 import { armText, ARMS, type Arm } from "./arms";
-import { ANTHROPIC_GUARD_USD, byokHeld, claudeBudget, claudeByokIds, creditGuard, creditModelIds, byokFallbackSeen, isClaudeByok, noteByokFallback } from "./credit";
+import { byokHeld, claudeBudget, claudeByokIds, creditGuard, creditModelIds, byokFallbackSeen, isClaudeByok, noteByokFallback } from "./credit";
 import { noteOutOfCredit } from "../services/costs";
+import { noteTick } from "./stall";
+import { capState, effectiveCap, laneCaps } from "./caps";
 import { FREE_LANE_PREFIX } from "./free-lane-slug";
 import { freeLaneRunRefusal, freeVariantIds, LaneMeter, type TurnGate } from "./free-lane";
 import { ALL_MODELS, modelById, type ArenaModel } from "./lineup";
@@ -53,7 +55,7 @@ export const monthlyCap = (now: number) =>
  */
 export const PRACTICE_DAILY_CAP_USD = 0.1;
 /**
- * Headline (card and guest) events on Workers AI (DeepSeek V4 Pro) get their own daily allowance, so a ranked event
+ * Headline (card and guest) events on Workers AI (DeepSeek V4 Pro until 20 Nov 2026; none now, ADR 0160) get their own daily allowance, so a ranked event
  * isn't held to practice's $0.10. Practice running out never stops them, and this running out never stops OpenRouter.
  * Raised from $6 to $20 on 24 Oct (Crucible 2, spend approved by Dinike): the 18 attempts voided for the token cap
  * spent $7.26 of 24 Oct, and the re-run (about $1 an attempt) now finishes in about a day instead of three. Same total.
@@ -136,10 +138,11 @@ export async function playBout(
   model: ArenaModel,
   run: Pick<RunRow, "task" | "seed">,
   twistId: string | null,
-  opts: { fetcher?: typeof fetch; now?: () => number; arm?: Arm | null; checkpoint?: BoutCheckpoint | null; suspendAt?: number; cache?: CacheOptions | null; caps?: Caps; gate?: TurnGate | null } = {},
+  opts: { fetcher?: typeof fetch; now?: () => number; arm?: Arm | null; checkpoint?: BoutCheckpoint | null; suspendAt?: number; cache?: CacheOptions | null; caps?: Caps; gate?: TurnGate | null; task?: TaskType } = {},
 ): Promise<Finished | { suspended: BoutCheckpoint; rateLimited?: boolean; byokMissedNow?: boolean; freeLaneStop?: string; gated?: boolean }> {
   // Private families (ADR 0057) play here too; they can only be queued in practice events (planSchema).
-  const task = anyTaskById(run.task);
+  // ADR 0166: Trap the agent passes the job with the visitor's trap planted (same id, tools and referee).
+  const task = opts.task ?? anyTaskById(run.task);
   if (!task) throw new Error(`Unknown task ${run.task}`);
   // ADR 0083: the house Sprint plays with the Sprint's caps; every other bout keeps the task's own.
   const attemptOpts = { twist: twistById(twistId), now: opts.now, ...(opts.caps ? { caps: opts.caps } : {}) };
@@ -360,6 +363,15 @@ export async function spend(env: Env, now = Date.now()) {
   };
 }
 
+/** ADR 0163: OpenRouter credit spent since `since` (cost less BYOK, stored runs), as spend() counts the month. */
+export async function creditSpentSince(env: Env, since: number) {
+  const [r] = await getDb(env)
+    .select({ c: sql<number>`coalesce(sum(${t.arenaRuns.cost} - coalesce(${t.arenaRuns.byokCost}, 0)), 0)` })
+    .from(t.arenaRuns)
+    .where(and(eq(t.arenaRuns.costEstimated, false), gte(t.arenaRuns.finishedAt, since)));
+  return Number(r?.c ?? 0);
+}
+
 /** Runs queued attempts until the deadline or a budget stops it. Returns a short log for the cron output. */
 export async function processQueue(env: Env & { OPENROUTER_API_KEY?: string }, deadline: number, now = () => Date.now(), fetcher: typeof fetch = fetch, sleep?: (ms: number) => Promise<void>) {
   const db = getDb(env);
@@ -426,9 +438,17 @@ export async function processQueue(env: Env & { OPENROUTER_API_KEY?: string }, d
       .where(and(eq(t.arenaRuns.status, "queued"), inArray(t.arenaRuns.modelId, claudeByokIds().length ? claudeByokIds() : ["-"])));
     out.pausedClaude = Number(n?.n ?? 0);
     out.skipped.push(`paused: claude ${why}`);
-    console.log("arena_paused_claude", JSON.stringify({ why, runs: out.pausedClaude, spent: claudeSpent, guard: ANTHROPIC_GUARD_USD, resets_on: budget.resets_on }));
+    console.log("arena_paused_claude", JSON.stringify({ why, runs: out.pausedClaude, spent: claudeSpent, guard: budget.guard_usd, kv_cap: budget.kv_cap_usd, resets_on: budget.resets_on }));
   };
-  if (budget.paused) await pauseClaude(budget.reason ?? "budget");
+  // ADR 0163 review S3: pacing holds back every Claude bout except the weekly headline bout (the cap itself still
+  // applies to it: at the cap, reason "budget", everything waits).
+  let claudePaced = false;
+  if (budget.paused && budget.reason === "pacing") {
+    claudePaced = true;
+    out.skipped.push("paused: claude pacing");
+  } else if (budget.paused) await pauseClaude(budget.reason ?? "budget");
+  /** ADR 0163 review S3: the OpenRouter lane is paced today (everything but the weekly headline bout waits). */
+  let orPaced = false;
   const blocked = new Set<"openrouter" | "workers-ai">();
   /** Practice's allowance is used up: Workers AI still plays headline events, up to their own allowance. */
   let practiceBlocked = false;
@@ -438,9 +458,21 @@ export async function processQueue(env: Env & { OPENROUTER_API_KEY?: string }, d
   const lane = async () => {
     while (!stop && now() < deadline) {
       const s = await spend(env, now());
-      if (s.month >= s.monthCap && !blocked.has("openrouter")) {
+      // ADR 0163: a KV cap (arena:cap:openrouter-usd) lowers the monthly budget and paces it; unset, nothing changes.
+      const orRead = (await laneCaps(env, now())).openrouter;
+      // Review M2: a cap that couldn't be read (and has no earlier good value) pauses the lane; no public note.
+      if (orRead === "unavailable" && !blocked.has("openrouter")) {
         blocked.add("openrouter");
-        out.skipped.push("monthly budget reached");
+        out.skipped.push("paused: openrouter cap unavailable");
+      }
+      const orKv = orRead === "unavailable" ? null : orRead;
+      const orCap = effectiveCap(s.monthCap, orKv);
+      if (s.month >= orCap && !blocked.has("openrouter")) {
+        blocked.add("openrouter");
+        out.skipped.push(orCap < s.monthCap ? `monthly budget reached (KV cap $${orCap})` : "monthly budget reached");
+      } else if (orKv !== null && !orPaced && !blocked.has("openrouter") && capState(orCap, s.month, await creditSpentSince(env, dayStart(now())), now()) === "paced") {
+        orPaced = true;
+        out.skipped.push("paced: openrouter, today's share of the monthly cap used");
       }
       if (s.practiceToday >= practiceCap(now()) && !practiceBlocked) {
         practiceBlocked = true;
@@ -465,6 +497,9 @@ export async function processQueue(env: Env & { OPENROUTER_API_KEY?: string }, d
       }
       const excluded = [...[...blocked].flatMap(routeIds), ...cooling, ...(meter.orOpen() ? [] : freeIds)];
       const creditPaused = pausedIds.length ? [sql`not ${pausable(pausedIds)}`] : [];
+      // Paced lanes: only the weekly headline bout (event slug weekly-<date>) may start or resume today.
+      const pacedIds = [...(orPaced ? creditIds : []), ...(claudePaced ? claudeByokIds() : [])];
+      const pacedOff = pacedIds.length ? [sql`not (${inArray(t.arenaRuns.modelId, pacedIds)} and ${t.arenaEvents.slug} not like 'weekly-%')`] : [];
       const practiceOff = practiceBlocked && workersAiIds.length ? [sql`not (${inArray(t.arenaRuns.modelId, workersAiIds)} and ${t.arenaEvents.kind} = 'practice')`] : [];
       // OpenRouter runs first (the headline lineup, bounded by the monthly budget), then headline events before
       // practice, then suspended bouts before new ones, then Claude on our own key (ADR 0064), then oldest first: a long
@@ -474,7 +509,7 @@ export async function processQueue(env: Env & { OPENROUTER_API_KEY?: string }, d
         .select({ run: t.arenaRuns })
         .from(t.arenaRuns)
         .innerJoin(t.arenaEvents, eq(t.arenaEvents.id, t.arenaRuns.eventId))
-        .where(and(eq(t.arenaRuns.status, "queued"), ...(excluded.length ? [notInArray(t.arenaRuns.modelId, excluded)] : []), ...practiceOff, ...creditPaused))
+        .where(and(eq(t.arenaRuns.status, "queued"), ...(excluded.length ? [notInArray(t.arenaRuns.modelId, excluded)] : []), ...practiceOff, ...creditPaused, ...pacedOff))
         // A bare `0` term would be read as a column number, which D1 rejects: an empty list leaves its term out.
         .orderBy(
           ...(openrouterIds.length ? [sql`case when ${inArray(t.arenaRuns.modelId, openrouterIds)} then 0 else 1 end`] : []),
@@ -584,9 +619,10 @@ export async function processQueue(env: Env & { OPENROUTER_API_KEY?: string }, d
           .where(eq(t.arenaRuns.id, run.id));
         out.played++;
         // ADR 0147: a Claude bout that takes the month's spend to the guard stops further Claude bouts this tick.
-        if (isClaudeByok(model) && !budget.paused) {
+        // ADR 0163 re-review: also while paced, when only weekly Claude bouts play, so the cap still stops them this tick.
+        if (isClaudeByok(model) && (!budget.paused || claudePaced)) {
           claudeSpent += r.byokCost ?? 0;
-          if (claudeSpent >= ANTHROPIC_GUARD_USD && !out.skipped.includes("paused: claude budget")) await pauseClaude("budget");
+          if (claudeSpent >= budget.guard_usd && !out.skipped.includes("paused: claude budget")) await pauseClaude("budget");
         }
       } catch (e) {
         // A provider failure voids the bout; it is re-run later on the same model, never switched (ADR 0014 §6). The
@@ -767,7 +803,10 @@ export async function arenaTick(env: Env & { OPENROUTER_API_KEY?: string }, star
       return null;
     });
     if (weekly) console.log("arena: weekly headline bout queued", weekly);
-    return await processQueue(env, startedAt + 10 * 60_000);
+    const out = await processQueue(env, startedAt + 10 * 60_000);
+    // ADR 0162: the tick's lane picture, kept so /admin/kpis and the Scout signals can say why the Arena stalled.
+    await noteTick(env, out);
+    return out;
   } finally {
     await env.KV.delete("arena:lock");
   }

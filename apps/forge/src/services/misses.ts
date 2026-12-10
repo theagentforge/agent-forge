@@ -2,12 +2,19 @@ import { and, eq, like, sql } from "drizzle-orm";
 import * as t from "../db/schema";
 import { osvPackageFor, queryAdvisories } from "./advisories";
 import { getDb } from "./db";
+import { peekRegistryFacts } from "./registry-facts";
 import { day } from "./proof";
 import { bump } from "./usage";
 
 // Misses (ADR 0031 step 1): checks of tools we know nothing about, and scans of links on hosts we don't read from.
 // The strongest demand signal for Forge Scout. Only a daily count per tool id or host is kept, in usage_daily under
 // "miss:check:<id>" and "miss:scan:<host>"; nothing about who asked. House sessions and crawlers aren't counted.
+// ADR 0158: a check of an npm or PyPI package with no field reports and no advisory, answered from its registry's facts,
+// is no longer a miss (the agent got an answer); it is counted as "miss:registry:<id>", the list of packages agents
+// asked about that nobody has tested yet, which Scout still reads.
+
+// ADR 0165: a check of a URL answered only from its published A2A agent card is counted as "miss:agent_card:<id>".
+export type MissKind = "check" | "scan" | "registry" | "agent_card";
 
 /** At most this many distinct miss keys a day, so a flood of made-up ids can't grow the table. */
 export const MISS_KEYS_PER_DAY = 500;
@@ -23,7 +30,7 @@ export function missLabel(raw: string): string | null {
 }
 
 /** Counts one miss. Never throws: a count must not break the check or scan it belongs to. */
-export async function recordMiss(env: Env, kind: "check" | "scan", label: string | null, opts: { userAgent?: string | null; now?: number } = {}) {
+export async function recordMiss(env: Env, kind: MissKind, label: string | null, opts: { userAgent?: string | null; now?: number } = {}) {
   try {
     if (!label || CRAWLER_UA.test(opts.userAgent ?? "")) return;
     const now = opts.now ?? Date.now();
@@ -51,6 +58,16 @@ export async function answeredByAdvisories(env: Pick<Env, "KV">, id: string, ver
   return !!r && r.advisories.length > 0;
 }
 
+/**
+ * ADR 0158: an npm or PyPI id whose registry facts the check already read and kept (at the asked version, or its latest
+ * release). KV only, never a request to a registry: the counter runs beside the check, which does the reading. Callers
+ * that have the check's own answer pass it to recordToolCheck instead.
+ */
+export async function answeredByRegistry(env: Pick<Env, "KV">, id: string, version: string | null) {
+  if (!osvPackageFor(id)) return false;
+  return (await peekRegistryFacts(env, id, version))?.status === "ok";
+}
+
 /** The host of a scan link we don't read from (fetchSkillText said "unsupported_url"), as the miss label. */
 export function scanMissLabel(url: string, error: string): string | null {
   if (error !== "unsupported_url") return null;
@@ -73,6 +90,6 @@ export async function topMisses(env: Env, since: string, until: string, limit = 
     .limit(limit);
   return rows.map((r) => {
     const [, kind, ...rest] = r.key.split(":");
-    return { kind: kind as "check" | "scan", id: rest.join(":"), n: Number(r.n) };
+    return { kind: kind as MissKind, id: rest.join(":"), n: Number(r.n) };
   });
 }

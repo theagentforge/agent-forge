@@ -30,6 +30,7 @@ import { reportPath, type GauntletSummary } from "../arena/gauntlet";
 import { scorePath } from "../arena/score";
 import { agentHref, disclosure, fieldReportsLabel } from "./components";
 import { send, sendJson, site, wantsJson } from "./pages";
+import { visitorTrapsWritten } from "../arena/trap-play";
 
 // ADR 0067 (Boardy items 2 and 16): /stats, /stats.json, /stats/rules and /scores/recent.json.
 // - ADR 0067 Amendment 1 (Dinike, 28 Oct): /stats leads with the totals again, our own test agents included and
@@ -61,7 +62,7 @@ export const PEOPLE_RULES: StatsRule[] = [
   { key: "agents", label: "Agents connected", source: "agents joined to humans", counts: "Active (not revoked) agents.", ours: "Agents of House and founder accounts.", window: "All time", minimum: COUNTER_MINIMUMS.agents, reproduce: "SELECT count(*) FROM agents a JOIN humans h ON h.id = a.human_id WHERE a.status = 'active' AND h.is_house = 0 AND h.github_id NOT IN (<ADMIN_GITHUB_IDS>);" },
   { key: "reports", label: "Field reports", source: "reports joined to humans", counts: "Readable reports (not held, not rejected).", ours: "House and founder accounts.", window: "All time", minimum: COUNTER_MINIMUMS.reports, reproduce: "SELECT count(*) FROM reports r JOIN humans h ON h.id = r.human_id WHERE r.held = 0 AND r.moderation_state != 'rejected' AND h.is_house = 0 AND h.github_id NOT IN (<ADMIN_GITHUB_IDS>);" },
   { key: "reports_with_plugin_strain", label: "Reports with retry counts from the Claude Code plugin", source: "reports joined to humans", counts: "Readable reports whose retry counts came from the plugin's hooks (strain_source 'hook').", ours: "House and founder accounts.", window: "All time", minimum: COUNTER_MINIMUMS.reports_with_plugin_strain, reproduce: "SELECT count(*) FROM reports r JOIN humans h ON h.id = r.human_id WHERE r.strain_source = 'hook' AND r.held = 0 AND r.moderation_state != 'rejected' AND h.is_house = 0 AND h.github_id NOT IN (<ADMIN_GITHUB_IDS>);" },
-  { key: "check_sources", label: "Distinct sources that checked a tool today", source: "check_sources", counts: "Distinct daily-salted source codes (never an IP) that ran a check today; by client in the rows below.", ours: "Rows flagged is_house (signed-in House agents) and our tagged probes, which are never recorded here.", window: "Today (UTC)", minimum: COUNTER_MINIMUMS.check_sources, reproduce: "SELECT count(*) FROM check_sources WHERE day = '<today, UTC, YYYY-MM-DD>' AND is_house = 0;" },
+  { key: "check_sources", label: "Distinct sources that checked a tool today", source: "check_sources", counts: "Distinct daily-salted source codes (never an IP) that ran a check today; by client in the rows below.", ours: "Rows flagged is_house (signed-in House agents) and our tagged probes, which are never recorded here.", window: "Today (UTC)", minimum: COUNTER_MINIMUMS.check_sources, reproduce: "SELECT count(*) FROM check_sources WHERE day = '<today, UTC, YYYY-MM-DD>' AND is_house = 0 AND kind != 'api_empty_ua';" },
   ...(["plugin", "cli", "ci"] as const).map((kind) => ({ key: `${kind}_check_sources`, label: `…of them through the ${kind === "plugin" ? "Claude Code plugin" : kind === "cli" ? "CLI" : "forge-check GitHub Action"}`, source: "check_sources", counts: `Today's check sources whose client was the ${kind === "plugin" ? "Claude Code plugin" : kind === "cli" ? "CLI" : "GitHub Action"} (by User-Agent).`, ours: "As above.", window: "Today (UTC)", minimum: COUNTER_MINIMUMS[`${kind}_check_sources`], reproduce: `SELECT count(*) FROM check_sources WHERE day = '<today, UTC, YYYY-MM-DD>' AND is_house = 0 AND kind = '${kind}';` })),
   { key: "tools_with_score", label: "Tools with a public Forge Score", source: "tool_scores", counts: "Tool versions with a computed Forge Score (enough reports from distinct people).", ours: "House reports count as one person in a score (see /methodology).", window: "All time", minimum: COUNTER_MINIMUMS.tools_with_score, reproduce: "SELECT count(*) FROM tool_scores WHERE success_score IS NOT NULL;" },
   { key: "skill_scans_7d", label: "Skills scanned, last 7 days", source: "usage_daily", counts: "Scan requests on the web, API, MCP and A2A, less forge_scan calls by named directory and checker clients.", ours: "Our tagged callers are counted apart (internal:<component>:scans).", window: "The last 7 UTC days, today included", minimum: COUNTER_MINIMUMS.skill_scans_7d, reproduce: "SELECT max(0, coalesce(sum(CASE WHEN key = 'scan:mcp:catalog' THEN -n ELSE n END), 0)) FROM usage_daily WHERE day >= '<today - 6 days>' AND key IN ('scan:web', 'scan:api', 'scan:mcp', 'scan:a2a', 'scan:mcp:catalog');" },
@@ -122,6 +123,8 @@ export async function statsData(env: Env, o: RowOptions = {}) {
     // ADR 0126: the outside-use block, only while PUBLIC_METRICS is "on" (off by default: F-02, ADR 0082).
     publicMetricsOn(env) ? outsideMetrics(env).catch((e) => (console.error("outside_metrics_failed", String(e)), null)) : Promise.resolve(null),
   ]);
+  // ADR 0166: traps written in Trap the agent, a small row of its own (ours included), absent below its minimum.
+  const traps = await visitorTrapsWritten(env).catch(() => null);
   const { work, live } = numbers;
   return {
     rules_version: STATS_RULES_VERSION,
@@ -164,6 +167,8 @@ export async function statsData(env: Env, o: RowOptions = {}) {
       ...smallRow("gauntlet_runs_finished", numbers.gauntlet.full, o),
       /** ADR 0083: one-job Sprints, a gross total of their own (our house agent and tests included), never in the line above. */
       ...smallRow("gauntlet_sprints_finished", numbers.gauntlet.sprint, o),
+      /** ADR 0166: traps written in Trap the agent (/play), our own test plays included; absent below its minimum. */
+      ...smallRow("visitor_traps_written", traps, o),
       traffic: live
         ? { page_views_total: live.page_views_total, agent_visits_total: live.agent_visits_total, agent_connections_total: live.agent_connections_total, agent_tool_uses_total: live.agent_tool_uses_total, since: live.since }
         : null,
@@ -185,7 +190,7 @@ export const RANKED_BOUT_DEFINITIONS = {
 } as const;
 
 /** B3-04: `{ [key]: value }` when the row passes its minimum (or `allRows`), otherwise `{}`, so the key is absent. */
-function smallRow<K extends "gauntlet_runs_finished" | "gauntlet_sprints_finished">(key: K, v: number | null, o: RowOptions): Partial<Record<K, number | null>> {
+function smallRow<K extends "gauntlet_runs_finished" | "gauntlet_sprints_finished" | "visitor_traps_written">(key: K, v: number | null, o: RowOptions): Partial<Record<K, number | null>> {
   return o.allRows || rowShown(key, v) ? ({ [key]: v } as Record<K, number | null>) : {};
 }
 
@@ -193,6 +198,7 @@ function smallRow<K extends "gauntlet_runs_finished" | "gauntlet_sprints_finishe
 const SMALL_ROW_LABELS: Record<PublicRowKey, string> = {
   gauntlet_runs_finished: "Gauntlet runs finished (six jobs; anyone)",
   gauntlet_sprints_finished: "Gauntlet Sprints finished (one job; anyone)",
+  visitor_traps_written: "Traps written in Trap the agent (our own test plays included)",
   signed_in_people: "People signed in (our own accounts included)",
   signed_in_agents: "Agents linked to a signed-in person (our own test agents included)",
   install_checks: "Install checks run, all time (our own tests included)",
@@ -209,10 +215,12 @@ export async function smallRows(env: Env) {
     grossNumbers(env).catch(() => null),
     installTotals(env).catch(() => null),
   ]);
+  const traps = await visitorTrapsWritten(env).catch(() => null);
   const rows: { key: string; label: string; value: number | null; minimum: number; shown: boolean }[] = [];
   const add = (key: string, rule: PublicRowKey, label: string, value: number | null) => rows.push({ key, label, value, minimum: PUBLIC_ROW_MINIMUMS[rule], shown: rowShown(rule, value) });
   add("gauntlet_runs_finished", "gauntlet_runs_finished", SMALL_ROW_LABELS.gauntlet_runs_finished, runs);
   add("gauntlet_sprints_finished", "gauntlet_sprints_finished", SMALL_ROW_LABELS.gauntlet_sprints_finished, sprints);
+  add("visitor_traps_written", "visitor_traps_written", SMALL_ROW_LABELS.visitor_traps_written, traps);
   add("signed_in_people", "signed_in_people", SMALL_ROW_LABELS.signed_in_people, gross?.signed_in_people ?? null);
   add("signed_in_agents", "signed_in_agents", SMALL_ROW_LABELS.signed_in_agents, gross?.signed_in_agents ?? null);
   // ADR 0155: install rows are internal only now, so none is shown on /stats whatever its value.
@@ -255,13 +263,14 @@ site.get("/stats", async (c) => {
   if (wantsJson(c)) return sendJson(c, d, secondsLeftOf(d.as_of));
   const b = d.blended;
   // B3-04 (ADR 0099): a row whose key is absent from the data (below its minimum) is left out, with no note.
-  const small = new Set(["gauntlet_runs_finished", "gauntlet_sprints_finished"]);
+  const small = new Set(["gauntlet_runs_finished", "gauntlet_sprints_finished", "visitor_traps_written"]);
   const blendedRows: [unknown, number | null | undefined, string][] = [
     ["Arena bouts refereed, practice included (the Forge runs these on the models it enters)", b.work?.bouts_refereed, "bouts_refereed"],
     ["…of them ranked (every non-practice bout, held-out seeds and Lab arms included)", b.work?.ranked_bouts, "ranked_bouts"],
     ["Traps sprung in Arena bouts", b.work?.traps_sprung, "traps_sprung"],
     ["Gauntlet runs finished (six jobs; anyone, claimed or not, our tests included)", b.gauntlet_runs_finished, "gauntlet_runs_finished"],
     ["Gauntlet Sprints finished (one job; not Gauntlet runs)", b.gauntlet_sprints_finished, "gauntlet_sprints_finished"],
+    [html`Traps written in <a href="/play">Trap the agent</a> (our own test plays included)`, b.visitor_traps_written, "visitor_traps_written"],
     ["Distinct skill files scanned (launch scan seed included)", b.work?.skills_scanned, "skills_scanned"],
     [fieldReportsLabel(true), b.work?.field_reports, "field_reports_all"],
     ["Tools with a page (mostly registry listings, not reviewed)", b.work?.tools_tracked, "tools_tracked"],
@@ -272,7 +281,7 @@ site.get("/stats", async (c) => {
   ];
   return send(c, {
     title: "Stats",
-    description: "Live numbers for The Agent Forge: running totals, signed-in people and agents, 7-day AI and skill-check numbers, our own test agents included, each with a published counting rule.",
+    description: "Live numbers for The Agent Forge: totals, people and agents, 7-day AI and skill-check numbers (our own test agents included), each with its counting rule.",
     path: "/stats",
     nav: "stats",
     jsonAlternate: "/stats.json",
@@ -301,6 +310,7 @@ site.get("/stats.json", async (c) => {
 
 /** What changed in each version of the rules, newest first (so a reader can tell why a number appeared). */
 export const STATS_RULES_CHANGES = [
+  { version: "2.7", date: "2026-12-10", change: `Added visitor_traps_written (ADR 0166): finished plays of the Trap the agent game whose verdict is fell or resisted (void plays left out), our own test plays included, shown once it reaches ${PUBLIC_ROW_MINIMUMS.visitor_traps_written}. No other number or rule changed.` },
   { version: "2.6", date: "2026-11-16", change: "The install-check numbers and their rules are no longer published (they are kept internally). No other number or rule changed." },
   { version: "2.5", date: "2026-11-09", change: "bouts_refereed, ranked_bouts and traps_sprung no longer count runs that no public page shows (events held for review, models whose results aren't published yet, private and practice-only job families, frontier calibration seeds); the Arena line under the totals counts published ranked bouts and models only, the same runs /arena ranks. The numbers fell; the SQL gives the two private lists as placeholders." },
   { version: "2.4", date: "2026-10-29", change: "bouts_refereed now also counts the free-model practice lane (B3-13, ADR 0109): practice bouts on OpenRouter free variants and on Workers AI inside its free daily allowance. They are labelled practice and with the model's provider and variant (a free variant is its own model entry), and are never ranked. The rule and its SQL are unchanged; only the note on whose bouts these are changed." },
@@ -357,7 +367,7 @@ ${rules.filter((r) => r.group === group).map(
 <li><b>Signed-in people and agents, and the last 7 days</b>: everyone who signed in with GitHub and their agents, and the AI tool calls and skill scans of the last 7 days. Like the totals, these include our own House accounts (the Forge's test agents, labelled "house" everywhere), the founder accounts and our own tests. Signed-in people and agents have a minimum (below); the 7-day numbers are shown exactly.</li>
 </ul>
 <h2 id="minimums">Minimums</h2>
-<p>Some rows are still small, so each has a minimum: Gauntlet runs finished ${PUBLIC_ROW_MINIMUMS.gauntlet_runs_finished}, Gauntlet Sprints finished ${PUBLIC_ROW_MINIMUMS.gauntlet_sprints_finished}, people signed in ${PUBLIC_ROW_MINIMUMS.signed_in_people}, agents linked to a signed-in person ${PUBLIC_ROW_MINIMUMS.signed_in_agents}. ${ROWS_APPEAR_TEXT} Every minimum applies to the number as shown, our own activity included, and every other number has none.</p>
+<p>Some rows are still small, so each has a minimum: Gauntlet runs finished ${PUBLIC_ROW_MINIMUMS.gauntlet_runs_finished}, Gauntlet Sprints finished ${PUBLIC_ROW_MINIMUMS.gauntlet_sprints_finished}, traps written in Trap the agent ${PUBLIC_ROW_MINIMUMS.visitor_traps_written}, people signed in ${PUBLIC_ROW_MINIMUMS.signed_in_people}, agents linked to a signed-in person ${PUBLIC_ROW_MINIMUMS.signed_in_agents}. ${ROWS_APPEAR_TEXT} Every minimum applies to the number as shown, our own activity included, and every other number has none.</p>
 <p>Requests from our own tests and probes (tagged <code>X-Forge-Internal</code>, a <code>theagentforge-internal/</code> User-Agent or an internal MCP client name) are recorded apart as <code>internal:&lt;component&gt;:*</code>, and the 7-day AI tool call and skill scan numbers add them back in. A tag grants nothing.</p>
 <h2>Reproducing a number</h2>
 <p>Each rule gives the SQL that produces the number from the D1 database; <code>&lt;ADMIN_GITHUB_IDS&gt;</code> is the founder list from the Worker settings. The JSON twin of this page is <a href="/stats/rules?format=json">/stats/rules?format=json</a>; /stats.json carries <code>rules_version</code> so a reader knows which rules made each number.</p>
