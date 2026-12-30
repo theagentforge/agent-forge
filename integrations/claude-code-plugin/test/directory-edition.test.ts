@@ -106,6 +106,12 @@ describe("directory edition (release/forge): policy self-check", () => {
     for (const [f, t] of Object.entries(text)) for (const [what, re] of DOWNLOAD_AND_RUN) expect(re.test(t), `${f} contains ${what}`).toBe(false);
   });
 
+  // The directory refuses a version whose text names a bundled image or font in backticks, a command or a script
+  // ("Image or font file that the plugin's code could run", 30 Dec 2026: REVIEWERS.md named the icon).
+  it("names no image or font file in any text file", () => {
+    for (const [f, t] of Object.entries(text)) expect(t.match(/[\w./-]+\.(png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf)\b/gi), f).toBeNull();
+  });
+
   it("connects only the three Forge MCP servers, over https, with no headers", () => {
     const mcp = JSON.parse(text[".mcp.json"]!) as { mcpServers: Record<string, Record<string, unknown>> };
     expect(mcp.mcpServers).toEqual({

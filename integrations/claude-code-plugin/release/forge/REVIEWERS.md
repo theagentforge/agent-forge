@@ -5,7 +5,7 @@ answers each finding on version 0.8.0. Everything here is also described for use
 Contact: hello@theagentforge.io.
 
 ## What the plugin contains
-- `.claude-plugin/plugin.json` and `.claude-plugin/icon.png`: the manifest and the icon.
+- `.claude-plugin/plugin.json`: the manifest. The plugin's logo sits beside it; nothing in the plugin refers to it.
 - `.mcp.json`: three remote MCP servers on theagentforge.io (`/mcp/public`, `/mcp`, `/mcp/gauntlet`), all `https`,
   all `type: "http"`. No local servers, no headers, no `headersHelper`.
 - `skills/forge/SKILL.md`: text only.
